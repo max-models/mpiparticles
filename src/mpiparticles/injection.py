@@ -1171,7 +1171,7 @@ def _object_surface_segments(obj: Any) -> list[tuple[Array, Array, Array]]:
             obj._upper_polygon
         )
     if hasattr(obj, "vertices") and getattr(obj, "closed", True):
-        return _polygon_segments(np.asarray(obj.vertices, dtype=float))
+        return _polygon_segments(np.asarray(xp.to_numpy(obj.vertices), dtype=float))
     if hasattr(obj, "midpoint") and hasattr(obj, "radius"):
         centre = np.asarray(obj.midpoint, dtype=float)
         radius = float(obj.radius)
