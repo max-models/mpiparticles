@@ -82,7 +82,16 @@ def _c_order(values: Array, module) -> Array:
 def _contiguous(values: Array, module) -> Array:
     """Return ``values`` as a C-ordered float array, copied only where it is not one."""
     values = module.asarray(values)
-    if values.dtype == module.float64 and values.flags.c_contiguous:
+    # Pyccel checks the strides, which a ``(3, 1)`` view can have of another shape
+    expected = tuple(
+        int(module.prod(module.asarray(values.shape[a + 1 :]))) * values.itemsize
+        for a in range(values.ndim)
+    )
+    if (
+        values.dtype == module.float64
+        and values.flags.c_contiguous
+        and tuple(values.strides) == expected
+    ):
         return values
     return _c_order(values, module)
 
