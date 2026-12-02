@@ -79,17 +79,21 @@ def _c_order(values: Array, module) -> Array:
     return out
 
 
-def _rates(fields, points, v_par, mu, charge, mass, module):
-    e, b, grad_b, curvature = (
-        _c_order(module.asarray(f), module) for f in fields(points)
-    )
+def _contiguous(values: Array, module) -> Array:
+    """Return ``values`` as a C-ordered float array, copied only where it is not one."""
+    values = module.asarray(values)
+    if values.dtype == module.float64 and values.flags.c_contiguous:
+        return values
+    return _c_order(values, module)
+
+
+def _rates(here, v_par, mu, charge, mass, module, drift=None, accel=None):
+    """Run ``rates_kernel`` in the fields ``here`` (C-ordered), into the buffers."""
     count = v_par.shape[0]
-    drift = module.empty((3, count))
-    accel = module.empty(count)
-    rates_kernel(
-        e, b, grad_b, curvature, v_par, mu, float(charge), float(mass), drift, accel
-    )
-    return drift, accel, b
+    drift = module.empty((3, count)) if drift is None else drift
+    accel = module.empty(count) if accel is None else accel
+    rates_kernel(*here, v_par, mu, float(charge), float(mass), drift, accel)
+    return drift, accel
 
 
 @sp.profile("mpiparticles.guiding_centre_step", tags=PROFILE_TAGS)
@@ -137,24 +141,25 @@ def guiding_centre_step(
     if positions.shape[1] == 0:
         return
     module = xp.get_array_module(positions)
-    e, b_old, grad_b, curvature = fields(positions)
-    b_old = _c_order(module.asarray(b_old), module)
+    here = tuple(_contiguous(f, module) for f in fields(positions))
+    b_old = here[1]
     magnitude = module.sqrt(module.sum(b_old * b_old, axis=0))
     v_par = module.sum(velocities * b_old, axis=0) / magnitude
     mu = magnetic_moment(velocities, b_old, mass)
-    here = (e, b_old, grad_b, curvature)
     # the kick: v_par by the parallel and mirror forces at the start
-    _, accel, _ = _rates(lambda _: here, positions, v_par, mu, charge, mass, module)
-    v_par = v_par + dt * accel
+    drift, accel = _rates(here, v_par, mu, charge, mass, module)
+    v_par += dt * accel
     # the drift: the midpoint rule for X with the new v_par, in the given field
-    drift, _, _ = _rates(lambda _: here, positions, v_par, mu, charge, mass, module)
+    _rates(here, v_par, mu, charge, mass, module, drift, accel)
     midpoint = positions + 0.5 * dt * drift[:ndim]
-    drift, _, _ = _rates(fields, midpoint, v_par, mu, charge, mass, module)
+    middle = tuple(_contiguous(f, module) for f in fields(midpoint))
+    _rates(middle, v_par, mu, charge, mass, module, drift, accel)
     positions += dt * drift[:ndim]
-    b_new = _c_order(module.asarray(fields(positions)[1]), module)
-    stored = _c_order(velocities, module)
-    velocity_kernel(stored, b_old, b_new, _c_order(v_par, module), mu, float(mass))
-    velocities[...] = stored
+    b_new = _contiguous(fields(positions)[1], module)
+    stored = _contiguous(velocities, module)
+    velocity_kernel(stored, b_old, b_new, v_par, mu, float(mass))
+    if stored is not velocities:
+        velocities[...] = stored
 
 
 @sp.profile("mpiparticles.guiding_centre_push", tags=PROFILE_TAGS)
