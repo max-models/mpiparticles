@@ -348,3 +348,21 @@ def test_nothing_to_push():
     store.alive[0] = False
     mp.guiding_centre_push(store, fields, 0.1, 1.0, 1.0)  # no alive marker
     assert store.positions[0, 0] == 0.5
+
+
+def test_a_single_marker_view_with_other_strides_is_pushed() -> None:
+    """A ``(3, 1)`` column of a wider array: C-contiguous to NumPy, not to Pyccel."""
+
+    def uniform(points):
+        count = points.shape[1]
+        e = np.tile([[1.0], [0.0], [0.0]], count)
+        b = np.tile([[0.0], [0.0], [1.0]], count)
+        return e, b, np.zeros((3, count)), np.zeros((3, count))
+
+    stored = np.zeros((3, 5))
+    stored[0, 2] = 3.0
+    velocities = stored[:, 2:3]
+    positions = np.zeros((2, 1))
+    mp.guiding_centre_step(positions, velocities, uniform, dt=2.0, charge=1.0, mass=1.0)
+    assert np.allclose(positions.ravel(), [0.0, -2.0])
+    assert np.linalg.norm(stored[:, 2]) == pytest.approx(3.0)
