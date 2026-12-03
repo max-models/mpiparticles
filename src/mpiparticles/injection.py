@@ -66,6 +66,25 @@ from mpiparticles.store import ParticleStore
 _PROFILE_TABLE_SIZE = 4097
 
 
+def _device_bounds(source: Any) -> tuple[Array, Array]:
+    """Return the creation box of ``source`` as ``(ndim, 1)`` arrays of the backend.
+
+    Kept on the source per backend and per bounds, so a draw does not copy the
+    bounds to the device again.
+    """
+    box = source._bounding_box
+    key = (xp.get_backend(), tuple(box.lower_bound), tuple(box.upper_bound))
+    cached = getattr(source, "_bounds_cache", None)
+    if cached is None or cached[0] != key:
+        arrays = (
+            xp.asarray(box.lower_bound, dtype=float)[:, None],
+            xp.asarray(box.upper_bound, dtype=float)[:, None],
+        )
+        cached = (key, arrays)
+        source._bounds_cache = cached
+    return cached[1]
+
+
 @dataclass(frozen=True)
 class MarkerSpecies:
     """What a source needs to know of the species it emits.
@@ -744,8 +763,7 @@ class UniformVolumeSource(_CountedSource):
     def _draw_positions(self, num: int) -> Array:
         """Uniform positions ``(ndim, num)`` in the creation box."""
         ndim = self._bounding_box.ndim
-        lower = xp.asarray(self._bounding_box.lower_bound, dtype=float)[:, None]
-        upper = xp.asarray(self._bounding_box.upper_bound, dtype=float)[:, None]
+        lower, upper = _device_bounds(self)
         return lower + (upper - lower) * self._rng.random(size=(ndim, num))
 
     @property
@@ -902,8 +920,7 @@ class ProfiledVolumeSource(UniformVolumeSource):
     def _draw_positions(self, num: int) -> Array:
         """Positions ``(ndim, num)``: the inverse CDF along ``axis``, uniform elsewhere."""
         ndim = self._bounding_box.ndim
-        lower = xp.asarray(self._bounding_box.lower_bound, dtype=float)[:, None]
-        upper = xp.asarray(self._bounding_box.upper_bound, dtype=float)[:, None]
+        lower, upper = _device_bounds(self)
         draws = self._position_rng.random(size=(ndim, num))
         positions = lower + (upper - lower) * draws
         positions[self._axis] = xp.interp(
