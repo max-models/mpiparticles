@@ -67,7 +67,7 @@ _PROFILE_TABLE_SIZE = 4097
 
 
 def _device_bounds(source: Any) -> tuple[Array, Array]:
-    """The creation box of ``source`` as ``(ndim, 1)`` arrays of the active backend.
+    """Return the creation box of ``source`` as ``(ndim, 1)`` arrays of the backend.
 
     Kept on the source per backend and per bounds, so a draw does not copy the
     bounds to the device again.
