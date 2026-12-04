@@ -17,7 +17,8 @@ creates only ``flux_fraction`` of its rate (``1 / P`` when ``P`` ranks share it)
 - `ChargeBalanceSource` and `ReemissionSource`: emission that follows what a wall
   absorbed (a callable gives the cumulative amount).
 - `SurfaceSource` and `SurfaceConversionSource`: emission from the boundary segments of
-  a 2D object (`object_surface_segments`), at a rate or from recorded impacts.
+  a 2D object (`object_surface_segments`) or the triangles of a 3D one
+  (`object_surface_triangles`, at a rate only), at a rate or from recorded impacts.
 - `DirectedSource`: a point or disc emitting about an axis, ``cos^n`` or tabulated.
 
 Each source draws from its own generator, ``rng`` (a NumPy or CuPy generator, or a seed
@@ -1234,18 +1235,100 @@ def object_surface_segments(obj: Any) -> list[tuple[Array, Array, Array]]:
     return segments
 
 
+def object_surface_triangles(
+    obj: Any,
+    *,
+    bounds: tuple[Sequence[float], Sequence[float]] | None = None,
+    resolution: int = 128,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the surface of a 3-D shape as triangles with outward normals.
+
+    The surface is simgeometry's ``to_mesh`` (marching cubes of the level set, which
+    needs ``simgeometry[mesh]``) on ``resolution`` samples along the longest side of
+    the shape's box, cut to ``bounds``. A normal points out of the solid, into an
+    inverted object's geometry: the gradient of the level set at the triangle's
+    centroid, or the facet's normal for a shape without a level set.
+
+    Parameters
+    ----------
+    obj : object
+        A 3-D simgeometry shape.
+    bounds : tuple, optional
+        ``(lower, upper)``: only the surface inside this box (the domain).
+    resolution : int
+        Samples along the longest side of the meshed box.
+
+    Returns
+    -------
+    tuple of numpy.ndarray
+        The triangles ``(s, 3, 3)`` (corner, coordinate) and their unit outward
+        normals ``(s, 3)``.
+    """
+    lower = np.asarray(obj.lower_bound, dtype=float)
+    upper = np.asarray(obj.upper_bound, dtype=float)
+    if bounds is not None:
+        lower = np.maximum(lower, np.asarray(bounds[0], dtype=float))
+        upper = np.minimum(upper, np.asarray(bounds[1], dtype=float))
+    if not np.all(np.isfinite([lower, upper])) or np.any(upper <= lower):
+        raise ValueError("the surface of a 3-D object needs a finite box (bounds)")
+    pad = 0.02 * (upper - lower)
+    mesh = obj.to_mesh(resolution=resolution, bounds=(lower - pad, upper + pad))
+    triangles = np.asarray(mesh.vertices, dtype=float)[np.asarray(mesh.cells)]
+    cross = np.cross(
+        triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0]
+    )
+    area = np.linalg.norm(cross, axis=1)
+    keep = area > 1e-12 * float(np.max(area, initial=0.0))
+    triangles, cross, area = triangles[keep], cross[keep], area[keep]
+    normals = cross / area[:, None]
+    step = 0.25 * float(min(mesh.spacing))
+    centroids = triangles.mean(axis=1)
+    if getattr(obj, "has_level_set", False):
+        # the gradient of the level set (positive outside): the normal of the surface
+        # itself, also where a facet cuts a corner
+        gradient = np.empty_like(centroids)
+        for dim in range(3):
+            shift = np.zeros(3)
+            shift[dim] = step
+            ahead = xp.to_numpy(obj.level_set(xp.asarray((centroids + shift).T)))
+            behind = xp.to_numpy(obj.level_set(xp.asarray((centroids - shift).T)))
+            gradient[:, dim] = np.asarray(ahead, dtype=float) - np.asarray(
+                behind, dtype=float
+            )
+        size = np.linalg.norm(gradient, axis=1)
+        resolved = size > 0.0
+        normals[resolved] = gradient[resolved] / size[resolved, None]
+        return triangles, normals
+    # out of the solid: a step along the normal from the centroid leaves it
+    inside = np.asarray(
+        xp.to_numpy(obj.contains_points(xp.asarray((centroids + step * normals).T))),
+        dtype=bool,
+    )
+    normals[inside] *= -1.0
+    return triangles, normals
+
+
+def _tangent_frames(normals: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Two unit tangents ``(n, 3)`` per unit normal, orthogonal to it and each other."""
+    helper = np.zeros_like(normals)
+    helper[np.arange(len(normals)), np.argmin(np.abs(normals), axis=1)] = 1.0
+    first = np.cross(normals, helper)
+    first /= np.linalg.norm(first, axis=1, keepdims=True)
+    return first, np.cross(normals, first)
+
+
 @method(
     equations={
         "markers": r"N^n = \left\lfloor \frac{J\, L_\mathrm{segments}\,\Delta t}{e\, w} + r^{n-1} \right\rfloor",
         "velocities": r"v_n = v_\mathrm{th}\sqrt{-2\ln(1 - u)} \text{ along the outward normal}, \qquad v_t \sim \mathcal{N}(0, v_\mathrm{th}^2)",
     },
     assumptions=(
-        r"2D only; uniform over the selected segments, starting `offset` outside the surface",
+        r"uniform over the selected segments (2D) or triangles of the marching-cubes surface (3D), starting `offset` outside the surface",
         r"`SurfaceConversionSource`: each absorbed projectile leaves as `conversion_yield` particles from the nearest segment (surface H$^-$ production)",
     ),
 )
 class SurfaceSource(_CountedSource):
-    """Emit markers from the surface of a 2-D object into the domain each step.
+    """Emit markers from the surface of an object into the domain each step.
 
     Models particles produced on a wall, such as negative ions formed on a caesiated
     plasma grid, or secondary electrons. ``current_density`` [A/m^2] is emitted
@@ -1253,9 +1336,12 @@ class SurfaceSource(_CountedSource):
     outside the surface with a flux-weighted half-Maxwellian velocity along the outward
     normal and a Maxwellian tangential velocity, at ``temperature_ev`` (the species
     temperature when None). In cylindrical ``(x, r)`` coordinates (``cylindrical``) the
-    surface is one of revolution about the x axis.
+    surface is one of revolution about the x axis. The surface of a 3-D object is
+    triangulated (`object_surface_triangles`) and its markers have two tangential
+    Maxwellian components; importance sampling is 2-D only.
 
-    ``select(midpoint, normal)`` filters the segments. By default every segment emits
+    ``select(midpoint, normal)`` filters the segments (or the triangles, by their
+    centroid). By default every segment emits
     except those on the boundary of ``domain_bounds`` (an object cut by a periodic or
     symmetry face continues on the other side, so that edge is not a real surface).
 
@@ -1268,7 +1354,8 @@ class SurfaceSource(_CountedSource):
     Parameters
     ----------
     obj : object
-        The 2-D object (`object_surface_segments`).
+        The 2-D object (`object_surface_segments`) or 3-D shape
+        (`object_surface_triangles`).
     current_density : float
         The emitted current density [A/m^2].
     temperature_ev : float, optional
@@ -1283,7 +1370,74 @@ class SurfaceSource(_CountedSource):
         A NumPy generator, or a seed for a new one.
     sampling : ImportanceSampling, optional
         Importance sampling of the emitted markers.
+    resolution : int
+        The samples of the marching cubes along the longest side of a 3-D object's box,
+        and again of the selected part's box.
     """
+
+    def _init_triangles(
+        self,
+        obj: object,
+        select: Callable[[Array, Array], bool] | None,
+        domain_bounds: tuple[Sequence[float], Sequence[float]] | None,
+        resolution: int,
+    ) -> None:
+        """Set up the emitting triangles of a 3-D object.
+
+        A selected part of the surface (such as the apex of a tip) is meshed again on
+        its own box, at the same resolution, so that small parts are well resolved.
+        """
+
+        def chosen(triangles: np.ndarray, normals: np.ndarray) -> np.ndarray:
+            keep = np.ones(len(triangles), dtype=bool)
+            if domain_bounds is not None:
+                lower = np.asarray(domain_bounds[0], dtype=float)
+                upper = np.asarray(domain_bounds[1], dtype=float)
+                tolerance = 1.0e-6 * float(np.max(upper - lower))
+                for dim in range(3):
+                    for face in (lower[dim], upper[dim]):
+                        keep &= ~np.all(
+                            np.abs(triangles[:, :, dim] - face) < tolerance, axis=1
+                        )
+            if select is not None:
+                centroids = triangles.mean(axis=1)
+                keep &= np.array(
+                    [
+                        bool(select(c, n))
+                        for c, n in zip(centroids, normals, strict=True)
+                    ],
+                    dtype=bool,
+                )
+            return keep
+
+        triangles, normals = object_surface_triangles(
+            obj, bounds=domain_bounds, resolution=resolution
+        )
+        keep = chosen(triangles, normals)
+        if not np.any(keep):
+            raise ValueError("No emitting surface triangles were selected")
+        if not np.all(keep):
+            spacing = float(np.ptp(triangles.reshape(-1, 3), axis=0).max()) / resolution
+            part = triangles[keep].reshape(-1, 3)
+            lower = part.min(axis=0) - 2.0 * spacing
+            upper = part.max(axis=0) + 2.0 * spacing
+            if domain_bounds is not None:
+                lower = np.maximum(lower, np.asarray(domain_bounds[0], dtype=float))
+                upper = np.minimum(upper, np.asarray(domain_bounds[1], dtype=float))
+            triangles, normals = object_surface_triangles(
+                obj, bounds=(lower, upper), resolution=resolution
+            )
+            keep = chosen(triangles, normals)
+        self._triangles = triangles[keep]
+        self._normals = normals[keep]
+        corners = self._triangles
+        areas = 0.5 * np.linalg.norm(
+            np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]),
+            axis=1,
+        )
+        self._areas = areas
+        self._total_extent = float(areas.sum())
+        self._cumulative = np.cumsum(areas) / self._total_extent
 
     def __init__(
         self,
@@ -1296,12 +1450,24 @@ class SurfaceSource(_CountedSource):
         offset: float = 1.0e-6,
         rng: Any = None,
         sampling: ImportanceSampling | None = None,
+        resolution: int = 128,
     ) -> None:
         """Initialize the surface source."""
         if current_density < 0.0:
             raise ValueError("current_density must be >= 0")
         if offset < 0.0:
             raise ValueError("offset must be >= 0")
+        self._ndim = int(getattr(obj, "ndim", 2))
+        self._cylindrical = False
+        self._current_density = float(current_density)
+        self._temperature_ev = temperature_ev
+        self._offset = float(offset)
+        self._rng = as_generator(rng, backend="numpy")
+        self._sampling = sampling
+        self._mean_bias: float | None = None
+        if self._ndim == 3:
+            self._init_triangles(obj, select, domain_bounds, resolution)
+            return
         segments = object_surface_segments(obj)
         if domain_bounds is not None:
             lower = np.asarray(domain_bounds[0], dtype=float)
@@ -1336,18 +1502,24 @@ class SurfaceSource(_CountedSource):
         self._lengths = lengths
         self._total_length = float(lengths.sum())
         self._cumulative = np.cumsum(lengths) / self._total_length
-        self._cylindrical = False
         self._total_extent = self._total_length
-        self._current_density = float(current_density)
-        self._temperature_ev = temperature_ev
-        self._offset = float(offset)
-        self._rng = as_generator(rng, backend="numpy")
-        self._sampling = sampling
-        self._mean_bias: float | None = None
 
     def _draw_points(self, num: int) -> np.ndarray:
-        """Uniform emission points as a ``(3, num)`` array of ``x, y, segment`` rows."""
+        """Uniform emission points: rows ``x, y`` (and ``z``), then the element index."""
         rng = self._rng
+        if self._ndim == 3:
+            triangle = np.searchsorted(self._cumulative, rng.random(num), side="right")
+            triangle = np.minimum(triangle, self._triangles.shape[0] - 1)
+            corners = self._triangles[triangle]
+            first = np.sqrt(rng.random((num, 1)))
+            second = rng.random((num, 1))
+            points = (
+                (1.0 - first) * corners[:, 0]
+                + first * (1.0 - second) * corners[:, 1]
+                + first * second * corners[:, 2]
+                + self._offset * self._normals[triangle]
+            )
+            return np.vstack([points.T, triangle])
         segment = np.searchsorted(self._cumulative, rng.random(num), side="right")
         segment = np.minimum(segment, self._starts.shape[0] - 1)
         along = rng.random(num)[:, None]
@@ -1378,6 +1550,8 @@ class SurfaceSource(_CountedSource):
     @cylindrical.setter
     def cylindrical(self, value: bool) -> None:
         """Make the surface one of revolution about the x axis, or not."""
+        if value and self._ndim == 3:
+            raise ValueError("a 3-D surface cannot be one of revolution")
         self._cylindrical = bool(value)
         # a segment from r1 to r2 of length L sweeps the area pi (r1 + r2) L; the
         # segments below the axis (the mirror half of an outline) emit nothing
@@ -1392,14 +1566,16 @@ class SurfaceSource(_CountedSource):
 
     @property
     def total_length(self) -> float:
-        """Return the emitting perimeter [m] (per metre of depth)."""
+        """Return the emitting perimeter [m] (per metre of depth) of a 2-D object."""
+        if self._ndim == 3:
+            raise ValueError("total_length needs a 2-D surface source")
         return self._total_length
 
     @property
     def total_area(self) -> float:
-        """Return the emitting area [m^2] of the surface of revolution (cylindrical)."""
-        if not self._cylindrical:
-            raise ValueError("total_area needs a cylindrical surface source")
+        """Return the emitting area [m^2]: of a 3-D object, or of revolution."""
+        if not (self._cylindrical or self._ndim == 3):
+            raise ValueError("total_area needs a 3-D or cylindrical surface source")
         return self._total_extent
 
     @property
@@ -1410,13 +1586,21 @@ class SurfaceSource(_CountedSource):
     @property
     def rate(self) -> float:
         """Return the emitted particles per second (per metre of depth, or in total)."""
-        extent = self._total_extent if self._cylindrical else self._total_length
-        return self._current_density * extent / constants.e
+        return self._current_density * self._total_extent / constants.e
 
     @property
     def segments(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Return the selected segments: starts ``(s, 2)``, ends and outward normals."""
+        if self._ndim == 3:
+            raise ValueError("a 3-D surface has triangles, not segments")
         return self._starts, self._ends, self._normals
+
+    @property
+    def triangles(self) -> tuple[np.ndarray, np.ndarray]:
+        """Return the selected triangles ``(s, 3, 3)`` of a 3-D object and their normals."""
+        if self._ndim != 3:
+            raise ValueError("a 2-D surface has segments, not triangles")
+        return self._triangles, self._normals
 
     def markers_per_step(self, weight: float, dt: float) -> int:
         """Return the marker count of one step, carrying the fractional remainder.
@@ -1472,9 +1656,9 @@ class SurfaceSource(_CountedSource):
         """
         rng = self._rng
         sampling = self._sampling
-        if sampling is not None and self._cylindrical:
+        if sampling is not None and (self._cylindrical or self._ndim == 3):
             raise NotImplementedError(
-                "importance sampling is not available in cylindrical coordinates"
+                "importance sampling is not available in cylindrical or 3-D emission"
             )
         if sampling is None:
             points = self._draw_points(num)
@@ -1490,8 +1674,18 @@ class SurfaceSource(_CountedSource):
             points, factors = biased.sample_positions(
                 rng, num, self._draw_points, self._mean_bias
             )
-        positions = points[:2]
-        normals = self._normals[points[2].astype(int)]
+        ndim = self._ndim
+        positions = points[:ndim]
+        normals = self._normals[points[ndim].astype(int)]
+        if ndim == 3:
+            v_normal = flux_speeds(rng, num, thermal_velocity)
+            first, second = _tangent_frames(normals)
+            velocities = (
+                v_normal[:, None] * normals
+                + rng.normal(0.0, thermal_velocity, num)[:, None] * first
+                + rng.normal(0.0, thermal_velocity, num)[:, None] * second
+            )
+            return positions, velocities.T, factors
         if sampling is None:
             v_normal = flux_speeds(rng, num, thermal_velocity)
             v_tangent = rng.normal(0.0, thermal_velocity, num)
@@ -1509,14 +1703,16 @@ class SurfaceSource(_CountedSource):
 
     def emit(self, dt: float, species: MarkerSpecies) -> tuple[Array, Array, Array]:
         """Return one step's markers (see `_Source.emit`)."""
-        if species.ndim != 2:
-            raise ValueError("SurfaceSource only supports 2-D species")
+        if species.ndim != self._ndim:
+            raise ValueError(
+                f"a SurfaceSource of a {self._ndim}-D object emits {self._ndim}-D species"
+            )
         num = self.markers_per_step(species.weight, dt)
         if num == 0:
             return _empty(species)
         thermal_velocity = species.thermal_velocity_at(self._temperature_ev)
         positions, velocities, factors = self.sample_weighted(num, thermal_velocity)
-        if species.nvel > 2:
+        if species.nvel > self._ndim:
             extra = np.zeros((species.nvel - 2, num))
             if self._cylindrical:
                 # the azimuthal velocity, tangential to the surface of revolution
@@ -1584,6 +1780,8 @@ class SurfaceConversionSource(SurfaceSource):
         """Initialize the conversion source."""
         if conversion_yield < 0.0:
             raise ValueError("conversion_yield must be >= 0")
+        if getattr(obj, "ndim", 2) != 2:
+            raise ValueError("SurfaceConversionSource needs a 2-D object")
         super().__init__(
             obj,
             0.0,
@@ -1979,6 +2177,7 @@ __all__ = [
     "UniformVolumeSource",
     "cosine_profile",
     "object_surface_segments",
+    "object_surface_triangles",
     "orthonormal_frame",
     "planar_flux_injector",
 ]

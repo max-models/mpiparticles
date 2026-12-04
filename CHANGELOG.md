@@ -10,6 +10,11 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `outlines()`, such as an emitter tip (`EmitterTip2D`): its loops as polylines of chords at
   most a thousandth of its size. A cylindrical surface source emits nothing from the segments
   below the axis, the mirror half of such an outline.
+- `SurfaceSource` emits from 3-D shapes too: `object_surface_triangles` gives the triangles
+  of the shape's marching-cubes surface (simgeometry's `to_mesh`, which needs
+  `simgeometry[mesh]`) with outward normals, cut to the domain, and the markers leave with
+  two tangential Maxwellian components; `triangles` and `total_area` give the selected
+  surface.
 - Marker loading and injection, moved here from picnic. `mpiparticles.sampling`: Maxwellian
   velocities (`maxwellian_velocities`), the flux-weighted speeds of a plane source
   (`flux_speeds`), `quiet_start` (a Hammersley set) and `radical_inverse`, and importance
