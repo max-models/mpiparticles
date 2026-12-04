@@ -1195,15 +1195,27 @@ def _object_surface_segments(obj: Any) -> list[tuple[Array, Array, Array]]:
         angles = np.linspace(0.0, 2.0 * np.pi, 65)
         ring = centre + radius * np.column_stack([np.cos(angles), np.sin(angles)])
         return _polygon_segments(ring[:-1])
+    if hasattr(obj, "outlines"):
+        # any other shape of simgeometry: its boundary loops, curves as polylines of
+        # chords at most a thousandth of the shape's size
+        loops = obj.outlines()
+        size = max(
+            float(np.ptp(np.asarray(loop, dtype=float), axis=1).max()) for loop in loops
+        )
+        return [
+            segment
+            for loop in obj.outlines(max_spacing=1.0e-3 * size)
+            for segment in _polygon_segments(np.asarray(loop, dtype=float).T)
+        ]
     raise TypeError(f"Cannot sample the surface of {type(obj).__name__}")
 
 
 def object_surface_segments(obj: Any) -> list[tuple[Array, Array, Array]]:
     """Return the straight boundary segments of a 2-D object with outward normals.
 
-    Supports polygons (``vertices``), apertures (two polygons) and circles
-    (``midpoint``/``radius``, approximated by 64 chords), such as simgeometry's
-    objects. The normals of an inverted object point into its geometry, which is
+    Supports polygons (``vertices``), apertures (two polygons), circles
+    (``midpoint``/``radius``, approximated by 64 chords) and any other shape with
+    simgeometry's ``outlines()`` (its loops as polylines), such as an emitter tip. The normals of an inverted object point into its geometry, which is
     where its outside is.
 
     Parameters
@@ -1367,9 +1379,11 @@ class SurfaceSource(_CountedSource):
     def cylindrical(self, value: bool) -> None:
         """Make the surface one of revolution about the x axis, or not."""
         self._cylindrical = bool(value)
-        # a segment from r1 to r2 of length L sweeps the area pi (r1 + r2) L
+        # a segment from r1 to r2 of length L sweeps the area pi (r1 + r2) L; the
+        # segments below the axis (the mirror half of an outline) emit nothing
+        above = (self._starts[:, 1] >= 0.0) & (self._ends[:, 1] >= 0.0)
         extent = (
-            np.pi * (self._starts[:, 1] + self._ends[:, 1]) * self._lengths
+            np.pi * (self._starts[:, 1] + self._ends[:, 1]) * self._lengths * above
             if value
             else self._lengths
         )

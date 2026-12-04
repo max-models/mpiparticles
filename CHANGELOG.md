@@ -6,6 +6,10 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- `SurfaceSource` and `object_surface_segments` take any shape with simgeometry's
+  `outlines()`, such as an emitter tip (`EmitterTip2D`): its loops as polylines of chords at
+  most a thousandth of its size. A cylindrical surface source emits nothing from the segments
+  below the axis, the mirror half of such an outline.
 - Marker loading and injection, moved here from picnic. `mpiparticles.sampling`: Maxwellian
   velocities (`maxwellian_velocities`), the flux-weighted speeds of a plane source
   (`flux_speeds`), `quiet_start` (a Hammersley set) and `radical_inverse`, and importance
