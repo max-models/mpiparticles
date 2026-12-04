@@ -25,6 +25,7 @@ from mpiparticles.injection import (
     UniformVolumeSource,
     cosine_profile,
     object_surface_segments,
+    object_surface_triangles,
     planar_flux_injector,
 )
 from mpiparticles.sampling import ImportanceSampling, PositionBias
@@ -662,6 +663,103 @@ def test_an_emitter_tip_emits_from_its_apex_cap_above_the_axis() -> None:
     points = source._draw_points(2000)
     assert np.all(points[1] >= 0.0)
     assert np.all(points[0] > 148e-6)
+
+
+def test_a_sphere_emits_from_its_whole_surface_in_3d() -> None:
+    from simgeometry.objects.sphere import Sphere
+
+    centre = np.array([1.0, 2.0, 3.0])
+    sphere = Sphere(midpoint=tuple(centre), radius=0.5)
+    triangles, normals = object_surface_triangles(sphere)
+    outward = np.sum(normals * (triangles.mean(axis=1) - centre), axis=1)
+    assert np.all(outward > 0.0)
+    source = SurfaceSource(sphere, current_density=2.0, offset=0.01, rng=4)
+    assert source.total_area == pytest.approx(4.0 * np.pi * 0.25, rel=0.01)
+    assert source.rate == pytest.approx(2.0 * source.total_area / constants.e)
+    assert source.triangles[0].shape[1:] == (3, 3)
+    species = Species(ndim=3, nvel=3)
+    assert species.inject(source, 20_000.5 / source.rate) == 20_000
+    positions, velocities = species.positions, species.velocities
+    radial = positions - centre[:, None]
+    distance = np.linalg.norm(radial, axis=0)
+    np.testing.assert_allclose(distance, 0.51, rtol=2e-3)
+    # uniform over the surface: no octant favoured
+    assert np.mean(radial[2] > 0.0) == pytest.approx(0.5, abs=0.02)
+    unit = radial / distance
+    normal = np.sum(velocities * unit, axis=0)
+    # along the normals of the facets, which are a little off the radius
+    assert np.mean(normal > 0.0) > 0.999
+    # flux-weighted normal speeds, Maxwellian tangential ones
+    assert np.mean(normal) == pytest.approx(np.sqrt(np.pi / 2) * species.v_th, rel=0.03)
+    tangential = velocities - normal * unit
+    assert np.mean(np.sum(tangential**2, axis=0)) == pytest.approx(
+        2.0 * species.v_th**2, rel=0.03
+    )
+
+
+def test_the_apex_cap_of_a_3d_emitter_tip() -> None:
+    from simgeometry import EmitterTip, EmitterTip2D
+
+    cap = np.cos(np.radians(20.0))
+    tip = EmitterTip((0.0, 0.0, 0.0), (150e-6, 0.0, 0.0), 15e-6, 20.0)
+    domain = ((0.0, -100e-6, -100e-6), (300e-6, 100e-6, 100e-6))
+    source = SurfaceSource(
+        tip,
+        current_density=1.0,
+        select=lambda m, n: n[0] > cap,
+        domain_bounds=domain,
+        offset=0.0,
+        rng=1,
+    )
+    # the area of revolution of the profile where its normal is within 20 deg
+    profile = EmitterTip2D(
+        axis=0, position=0.0, base=0.0, apex=150e-6, apex_radius=15e-6, half_angle=20.0
+    )
+    (loop,) = profile.outlines(max_spacing=1e-8)
+    a, b = loop, np.roll(loop, -1, axis=1)
+    length = np.hypot(*(b - a))
+    on_cap = ((b - a)[1] / length > cap) & (a[1] >= 0.0) & (b[1] >= 0.0)
+    area = float(np.sum(np.pi * (a[1] + b[1]) * length * on_cap))
+    # the cap is meshed again on its own: resolved to a percent
+    assert source.total_area == pytest.approx(area, rel=0.01)
+    points = source._draw_points(2000)
+    assert points.shape == (4, 2000)
+    assert np.all(points[0] > 148e-6)
+    # around the axis
+    assert np.mean(points[1]) == pytest.approx(0.0, abs=0.5e-6)
+    assert np.mean(points[2]) == pytest.approx(0.0, abs=0.5e-6)
+    # the whole tip within the domain: its base on the domain's face does not emit
+    whole = SurfaceSource(tip, current_density=1.0, domain_bounds=domain)
+    assert np.all(whole.triangles[0][:, :, 0].max(axis=1) > 1e-9)
+
+
+def test_the_checks_of_a_3d_surface_source() -> None:
+    from simgeometry.objects.sphere import Sphere
+
+    sphere = Sphere(midpoint=(0.0, 0.0, 0.0), radius=1.0)
+    source = SurfaceSource(sphere, current_density=1.0)
+    with pytest.raises(ValueError, match="3-D species"):
+        source.emit(1.0, Species(ndim=2, nvel=3).info)
+    with pytest.raises(ValueError, match="revolution"):
+        source.cylindrical = True
+    source.cylindrical = False
+    assert not source.cylindrical
+    with pytest.raises(ValueError, match="triangles"):
+        _ = source.segments
+    with pytest.raises(ValueError, match="2-D surface source"):
+        _ = source.total_length
+    with pytest.raises(ValueError, match="segments, not triangles"):
+        _ = SurfaceSource(PLATE, current_density=1.0).triangles
+    with pytest.raises(ValueError, match="No emitting surface triangles"):
+        SurfaceSource(sphere, current_density=1.0, select=lambda m, n: False)
+    with pytest.raises(ValueError, match="finite box"):
+        object_surface_triangles(sphere, bounds=((5.0, 5.0, 5.0), (6.0, 6.0, 6.0)))
+    with pytest.raises(NotImplementedError, match="3-D"):
+        SurfaceSource(
+            sphere, current_density=1.0, sampling=ImportanceSampling()
+        ).sample_weighted(4, 1.0)
+    with pytest.raises(ValueError, match="2-D object"):
+        SurfaceConversionSource(sphere, "ions", 1.0)
 
 
 def test_surface_source_with_sampling_preserves_the_emission() -> None:
