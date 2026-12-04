@@ -742,6 +742,8 @@ def test_the_checks_of_a_3d_surface_source() -> None:
         source.emit(1.0, Species(ndim=2, nvel=3).info)
     with pytest.raises(ValueError, match="revolution"):
         source.cylindrical = True
+    source.cylindrical = False
+    assert not source.cylindrical
     with pytest.raises(ValueError, match="triangles"):
         _ = source.segments
     with pytest.raises(ValueError, match="2-D surface source"):

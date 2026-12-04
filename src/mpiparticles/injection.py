@@ -1550,8 +1550,10 @@ class SurfaceSource(_CountedSource):
     @cylindrical.setter
     def cylindrical(self, value: bool) -> None:
         """Make the surface one of revolution about the x axis, or not."""
-        if value and self._ndim == 3:
-            raise ValueError("a 3-D surface cannot be one of revolution")
+        if self._ndim == 3:
+            if value:
+                raise ValueError("a 3-D surface cannot be one of revolution")
+            return
         self._cylindrical = bool(value)
         # a segment from r1 to r2 of length L sweeps the area pi (r1 + r2) L; the
         # segments below the axis (the mirror half of an outline) emit nothing
