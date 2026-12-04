@@ -1425,7 +1425,7 @@ class SurfaceSource(_CountedSource):
                 lower = np.maximum(lower, np.asarray(domain_bounds[0], dtype=float))
                 upper = np.minimum(upper, np.asarray(domain_bounds[1], dtype=float))
             triangles, normals = object_surface_triangles(
-                obj, bounds=(lower, upper), resolution=resolution
+                obj, bounds=(lower.tolist(), upper.tolist()), resolution=resolution
             )
             keep = chosen(triangles, normals)
         self._triangles = triangles[keep]
