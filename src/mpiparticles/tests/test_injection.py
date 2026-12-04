@@ -632,6 +632,38 @@ def test_cylindrical_surface_emits_rings_with_an_azimuthal_velocity() -> None:
         sampled.sample_weighted(4, 1.0)
 
 
+def test_an_emitter_tip_emits_from_its_apex_cap_above_the_axis() -> None:
+    from simgeometry import EmitterTip2D
+
+    tip = EmitterTip2D(
+        axis=0, position=0.0, base=0.0, apex=150e-6, apex_radius=15e-6, half_angle=20.0
+    )
+    # the outline's segments, curves as polylines, normals out of the tip
+    segments = object_surface_segments(tip)
+    apex = max(segments, key=lambda seg: seg[0][0] + seg[1][0])
+    assert apex[2][0] > 0.99
+    cap = np.cos(np.radians(20.0))
+    source = SurfaceSource(
+        tip, current_density=1.0, select=lambda m, n: n[0] > cap, offset=0.0, rng=2
+    )
+    source.cylindrical = True
+    # the outline is mirrored below the axis: only the upper half sweeps the cap,
+    # the area of revolution of the profile where its normal is within 20 deg
+    (loop,) = tip.outlines(max_spacing=1e-8)
+    a, b = loop, np.roll(loop, -1, axis=1)
+    edge = b - a
+    length = np.hypot(*edge)
+    on_cap = (edge[1] / length > cap) & (a[1] >= 0.0) & (b[1] >= 0.0)
+    area = float(np.sum(np.pi * (a[1] + b[1]) * length * on_cap))
+    # up to the ring of the chord the cut passes through
+    assert source.total_area == pytest.approx(area, rel=0.05)
+    # flatter than the sphere of the apex radius: a larger cap than 2 pi R^2 (1 - cos)
+    assert area > 2.0 * np.pi * (15e-6) ** 2 * (1.0 - cap)
+    points = source._draw_points(2000)
+    assert np.all(points[1] >= 0.0)
+    assert np.all(points[0] > 148e-6)
+
+
 def test_surface_source_with_sampling_preserves_the_emission() -> None:
     species = Species(ndim=2, nvel=2)
     bias = PositionBias(points=[0.2, 0.8], values=[0.2, 1.0], axis=1)
