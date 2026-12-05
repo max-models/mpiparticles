@@ -52,11 +52,13 @@ optional-dependencies.docs = [
   "plasma-plots[web]>=0.2.5",
 ]
 # the Metal versions of the kernels (Apple-silicon GPU), see mpiparticles.kernels.catalog
+# surface sources on 3D objects mesh their surface (scikit-image's marching cubes)
+optional-dependencies.mesh = [ "simgeometry[mesh]" ]
 optional-dependencies.metal = [ "mlx; sys_platform == 'darwin' and platform_machine == 'arm64'" ]
 # without mpi4py, mpiparticles runs serially on maybempi's stand-in for mpi4py.MPI;
 # the tests that launch mpiexec need it
 optional-dependencies.mpi = [ "mpi4py" ]
-optional-dependencies.test = [ "pytest", "pytest-cov" ]
+optional-dependencies.test = [ "mpiparticles[mesh]", "pytest", "pytest-cov" ]
 urls.Source = "https://github.com/max-models/mpiparticles"
 
 [project.entry-points."scope_profiler.opt_in_tags"]
