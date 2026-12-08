@@ -30,6 +30,10 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   method cards of the sources). Tutorial "Loading markers".
 
 ### Changed
+- `ParticleStore.sort_by_key` gathers the 8-byte rows (float64 positions, velocities and
+  weights, the int64 ids) with a compiled kernel, `gather_row`, on all OpenMP threads,
+  instead of NumPy's single-threaded `take` (the rows of other sizes, and CuPy arrays, as
+  before).
 - `ParticleStore` holds about half the memory: `sort_by_key` reorders the fields in place
   through one scratch row (8 bytes per column, freed after the sort) instead of keeping a
   second full set of storage; `reserve` grows by a quarter (`GROWTH`) instead of doubling; a

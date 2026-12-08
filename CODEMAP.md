@@ -45,7 +45,8 @@ src/mpiparticles/
                        <name>_numpy.py, <name>_cuda.cu, <name>_metal.py
                        (boris_velocity, push_boris, relativistic_boris_velocity,
                         push_relativistic_boris, guiding_centre_rates,
-                        guiding_centre_velocity; counting_sort has Pyccel and NumPy only)
+                        guiding_centre_velocity; counting_sort and gather_row have Pyccel and
+                        NumPy only)
   tests/               pytest suite, plus _mpi_job.py run under mpiexec
 tutorials/             Jupyter notebooks, converted into the docs
 examples/owner_map.py  full example (BoxDecomposition owners), rendered into the docs
@@ -111,7 +112,8 @@ A typical PIC step on one rank (as picnic does it):
 7. **Tidy and sort.** `compact_if_needed()` (default: more than 25% dead), or
    `sort_by_key(cell_index, num_keys)` before a deposit: counting sort (Pyccel kernel
    `counting_sort`) on the host, a radix `sort_by_key` from cunumpy on CuPy; returns where
-   each key's markers start.
+   each key's markers start. The rows are reordered in place through one scratch row
+   (`gather_row`, on the OpenMP threads, for the 8-byte rows on the host).
 8. **Diagnostics.** `velocity_moments`, `phase_space_density`, `global_count`,
    `gather_columns` (all collective, no MPI call when serial). `moment_values` feeds a grid
    deposit (mpifield's `Field.deposit_density`).
