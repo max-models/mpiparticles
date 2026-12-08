@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -13,6 +14,16 @@ from mpiparticles._profiling import PROFILE_TAGS
 from mpiparticles._types import Array
 from mpiparticles.ids import IdAllocator
 from mpiparticles.kernels.counting_sort import kernel as COUNTING_SORT
+
+#: The factor by which :meth:`ParticleStore.reserve` grows the storage. A quarter
+#: rather than doubling: a store holds at most a quarter more columns than it
+#: needed, at the price of more frequent (and rarely repeated) reallocations.
+GROWTH = 1.25
+#: :meth:`ParticleStore.sort_by_key` gives storage back when the capacity exceeds
+#: this many times the length, down to ``GROWTH`` times the length.
+SHRINK_ABOVE = 2.0
+#: The smallest capacity a sort shrinks to.
+MIN_CAPACITY = 16
 
 
 def _columns(array: Array, mask: Array) -> Array:
@@ -68,7 +79,9 @@ class ParticleStore:
         Number of velocity components, at least ``ndim`` (``nvel > ndim`` gives
         e.g. a 1D3V phase space).
     capacity : int, optional
-        Initial number of columns; grows by doubling (:meth:`reserve`).
+        Initial number of columns; grows by a quarter (:meth:`reserve`) and
+        shrinks after a sort that left it more than half empty
+        (:meth:`sort_by_key`).
     dtype : dtype, optional
         Floating point type of positions, velocities and weights.
     id_allocator : IdAllocator, optional
@@ -90,10 +103,6 @@ class ParticleStore:
         self._weights = xp.ones(capacity, dtype=self._dtype)
         self._alive = xp.zeros(capacity, dtype=bool)
         self._ids = xp.zeros(capacity, dtype=xp.int64)
-        # the storage the next sort gathers into (see `sort_by_key`), and how many of
-        # its leading columns hold stale data
-        self._spare: tuple[Array, Array, Array, Array] | None = None
-        self._spare_used = 0
 
     def __init__(
         self,
@@ -194,8 +203,29 @@ class ParticleStore:
         """Return the whole id storage, ``(capacity,)`` int64, not sliced."""
         return self._ids
 
+    def _resize(self, capacity: int) -> None:
+        """Move the first ``length`` columns into new storage of ``capacity`` columns."""
+        old = (
+            self._positions,
+            self._velocities,
+            self._weights,
+            self._alive,
+            self._ids,
+        )
+        self._allocate(capacity)
+        end = self._length
+        new = (
+            self._positions,
+            self._velocities,
+            self._weights,
+            self._alive,
+            self._ids,
+        )
+        for target, source in zip(new, old, strict=True):
+            target[..., :end] = source[..., :end]
+
     def reserve(self, n: int) -> None:
-        """Make room for at least ``n`` columns, growing by doubling.
+        """Make room for at least ``n`` columns, growing by a quarter (``GROWTH``).
 
         Growth allocates new arrays and copies the first ``length`` columns, so
         ``positions``, ``velocities``, ``weights``, ``alive`` and ``ids`` are
@@ -208,26 +238,7 @@ class ParticleStore:
         if n <= capacity:
             return
         with sp.region("mpiparticles.reserve", tags=PROFILE_TAGS):
-            while capacity < n:
-                capacity *= 2
-            old = (
-                self._positions,
-                self._velocities,
-                self._weights,
-                self._alive,
-                self._ids,
-            )
-            self._allocate(capacity)
-            end = self._length
-            new = (
-                self._positions,
-                self._velocities,
-                self._weights,
-                self._alive,
-                self._ids,
-            )
-            for target, source in zip(new, old, strict=True):
-                target[..., :end] = source[..., :end]
+            self._resize(max(int(n), math.ceil(GROWTH * capacity)))
 
     # -- adding and removing --------------------------------------------------
 
@@ -410,47 +421,42 @@ class ParticleStore:
         return xp.to_numpy(starts).astype(xp.int64), order
 
     def _gather(self, order: Array) -> None:
-        """Make the columns ``order`` the first ``len(order)`` columns of the storage."""
+        """Make the columns ``order`` the first ``len(order)`` columns of the storage.
+
+        In place, one row at a time through one scratch row: the sort needs eight
+        bytes per column on top of the storage, not a second set of it.
+        """
         count = int(order.shape[0])
-        fields = (self._positions, self._velocities, self._weights, self._ids)
-        spare = self._spare
-        if spare is None:
-            spare = (
-                xp.zeros_like(self._positions),
-                xp.zeros_like(self._velocities),
-                xp.ones_like(self._weights),
-                xp.zeros_like(self._ids),
-            )
-        stale = self._spare_used if self._spare is not None else 0
+        # int64 is the widest field (the ids); a view of it serves the float rows
+        scratch = xp.empty(count, dtype=xp.int64)
         host = xp.get_array_backend(order) == "numpy"
-        for source, target in zip(fields, spare, strict=True):
-            rows = (
-                zip(source, target, strict=True)
-                if source.ndim == 2
-                else [(source, target)]
-            )
-            for row, out in rows:
-                if host:
-                    # mode="clip" skips the bounds check and buffered copy of "raise"
-                    np.take(row, order, out=out[:count], mode="clip")
-                else:
-                    xp.take(row, order, out=out[:count])
-        self._spare = fields
-        self._spare_used = self._length
-        self._positions, self._velocities, self._weights, self._ids = spare
-        # columns the new storage held when it was the storage before, beyond
-        # ``length`` (`_keep_first` clears those below)
-        if stale > self._length:
-            self._clear_rows(self._length, stale)
+        fields: tuple[Array, ...] = (
+            self._positions,
+            self._velocities,
+            self._weights,
+            self._ids,
+        )
+        rows = [
+            row for field in fields for row in (field if field.ndim == 2 else (field,))
+        ]
+        for row in rows:
+            out = scratch.view(row.dtype)[:count]
+            if host:
+                # mode="clip" skips the bounds check and buffered copy of "raise"
+                np.take(row, order, out=out, mode="clip")
+            else:
+                xp.take(row, order, out=out)
+            row[:count] = out
 
     def sort_by_key(self, keys: Array, num_keys: int | None = None) -> Array | None:
         """Reorder all fields by ``keys`` (stable) and drop the dead markers.
 
-        The fields are gathered into a second set of storage arrays, which then
-        becomes the storage: views of ``positions`` and the other fields taken
-        before the sort are stale afterwards, as after :meth:`reserve`. The second
-        set is kept for the next sort, so a store that is sorted holds its fields
-        twice (the peak is the same as when every sort allocated them).
+        The fields are reordered in place, one row at a time through a scratch
+        row (eight bytes per column, freed after the sort). A sort that leaves the
+        capacity above ``SHRINK_ABOVE`` times the length gives the rest back
+        (down to ``GROWTH`` times the length): the storage is then rebound, and
+        views of ``positions`` and the other fields taken before the sort are
+        stale, as after :meth:`reserve`.
 
         Parameters
         ----------
@@ -490,6 +496,10 @@ class ParticleStore:
             if order is not None and count:
                 self._gather(order[:count])
             self._keep_first(count)
+            if self.capacity > SHRINK_ABOVE * max(count, 1) and (
+                self.capacity > MIN_CAPACITY
+            ):
+                self._resize(max(MIN_CAPACITY, math.ceil(GROWTH * count)))
         return starts
 
     # -- alive markers --------------------------------------------------------

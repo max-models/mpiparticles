@@ -30,6 +30,11 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   method cards of the sources). Tutorial "Loading markers".
 
 ### Changed
+- `ParticleStore` holds about half the memory: `sort_by_key` reorders the fields in place
+  through one scratch row (8 bytes per column, freed after the sort) instead of keeping a
+  second full set of storage; `reserve` grows by a quarter (`GROWTH`) instead of doubling; a
+  sort that leaves the capacity above twice the length gives the rest back (`SHRINK_ABOVE`).
+  A sort rebinds the storage arrays only when it shrinks them.
 - `ParticleStore.sort_by_key(keys, num_keys=...)`: with the number of keys (cell indices), a
   counting sort (the new host kernel `counting_sort`, Pyccel and NumPy), O(markers + keys), that
   returns where each key starts. The sort gathers into a second set of storage arrays, kept

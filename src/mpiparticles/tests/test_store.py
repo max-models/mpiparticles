@@ -38,11 +38,13 @@ def test_invalid_arguments():
         store.add(xp.zeros((2, 2)), xp.zeros((3, 2)), ids=xp.asarray([1.5, 2.5]))
 
 
-def test_add_and_growth_by_doubling():
+def test_add_and_growth_by_a_quarter():
     store = filled_store(5, capacity=4)
-    assert store.capacity == 8 and store.length == 5
+    assert store.capacity == 5 and store.length == 5
     store.add(xp.zeros((2, 20)), xp.zeros((3, 20)))
-    assert store.capacity == 32 and store.length == 25
+    assert store.capacity == 25 and store.length == 25
+    store.add(xp.zeros((2, 1)), xp.zeros((3, 1)))
+    assert store.capacity == 32 and store.length == 26  # ceil(1.25 * 25)
     # the data survived the reallocations
     assert host(store.positions[0, :5]).tolist() == [0.0, 1.0, 2.0, 3.0, 4.0]
     assert host(store.weights[:5]).tolist() == [1.0, 2.0, 3.0, 4.0, 5.0]
@@ -213,16 +215,17 @@ def test_counting_sort_refuses_alive_keys_out_of_range(key):
         store.sort_by_key(xp.zeros(4), num_keys=7)
 
 
-def test_repeated_sorts_swap_the_storage_and_keep_the_free_columns_empty():
+def test_repeated_sorts_keep_the_storage_and_the_free_columns_empty():
     rng = np.random.default_rng(3)
     store = filled_store(40, capacity=64)
     for size in (30, 10, 25):
         store.deactivate(xp.asarray(rng.random(store.length) < 0.2))
-        positions = store.positions
+        positions, capacity = store.positions, store.capacity
         keys = rng.integers(0, 5, store.length)
         expected = _reference_sort(store, keys)
         store.sort_by_key(xp.asarray(keys), num_keys=5)
-        assert store.positions is not positions  # gathered into the second set
+        # sorted in place; rebound only when it gave storage back
+        assert (store.positions is positions) == (store.capacity == capacity)
         count = store.length
         assert np.array_equal(host(store.ids[:count]), expected[3])
         # the columns beyond length are in the empty state
@@ -421,3 +424,42 @@ def test_both_sorts_run_on_cupy_arrays():
         """
     )
     run_in_fake_cupy_subprocess(code, timeout=600)
+
+
+def test_a_sort_gives_back_storage_it_no_longer_needs():
+    rng = np.random.default_rng(4)
+    store = filled_store(200, capacity=256)
+    dead = np.ones(200, dtype=bool)
+    dead[::10] = False  # 20 stay alive
+    store.deactivate(xp.asarray(dead))
+    keys = rng.integers(0, 7, store.length)
+    expected = _reference_sort(store, keys)
+    positions = store.positions
+    store.sort_by_key(xp.asarray(keys), num_keys=7)
+    assert store.length == 20 and store.capacity == 25  # ceil(1.25 * 20)
+    assert store.positions is not positions  # rebound, as after reserve
+    assert np.array_equal(host(store.ids[:20]), expected[3])
+    assert np.array_equal(host(store.positions[:, :20]), expected[0])
+    # a small store keeps the minimum
+    small = filled_store(20, capacity=64)
+    small.deactivate(xp.asarray(np.arange(20) > 1))
+    small.sort_by_key(xp.asarray(np.zeros(20, dtype=np.int64)), num_keys=1)
+    assert (small.length, small.capacity) == (2, 16)
+
+
+def test_a_float32_store_sorts_like_a_float64_one():
+    rng = np.random.default_rng(5)
+    stores = [filled_store(50, dtype=dtype) for dtype in (np.float64, np.float32)]
+    dead = xp.asarray(rng.random(50) < 0.3)
+    keys = rng.integers(0, 6, 50)
+    for store in stores:
+        store.deactivate(dead)
+        store.sort_by_key(xp.asarray(keys), num_keys=6)
+    wide, narrow = stores
+    count = wide.length
+    assert narrow.length == count
+    assert np.array_equal(host(wide.ids[:count]), host(narrow.ids[:count]))
+    assert np.array_equal(
+        host(wide.positions[:, :count]), host(narrow.positions[:, :count])
+    )
+    assert np.array_equal(host(wide.weights[:count]), host(narrow.weights[:count]))
