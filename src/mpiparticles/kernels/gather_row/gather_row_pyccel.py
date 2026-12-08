@@ -15,9 +15,13 @@ def gather_row(row: "int[:]", order: "int[:]", scratch: "int[:]") -> None:
     least ``len(order)`` entries.
     """
     count = order.shape[0]
+    # fmt: off
     #$ omp parallel for schedule(static)
+    # fmt: on
     for column in range(count):
         scratch[column] = row[order[column]]
+    # fmt: off
     #$ omp parallel for schedule(static)
+    # fmt: on
     for column in range(count):
         row[column] = scratch[column]
