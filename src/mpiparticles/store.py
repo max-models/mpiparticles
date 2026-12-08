@@ -430,15 +430,23 @@ class ParticleStore:
         # int64 is the widest field (the ids); a view of it serves the float rows
         scratch = xp.empty(count, dtype=xp.int64)
         host = xp.get_array_backend(order) == "numpy"
-        for field in (self._positions, self._velocities, self._weights, self._ids):
-            for row in field if field.ndim == 2 else (field,):
-                out = scratch.view(row.dtype)[:count]
-                if host:
-                    # mode="clip" skips the bounds check and buffered copy of "raise"
-                    np.take(row, order, out=out, mode="clip")
-                else:
-                    xp.take(row, order, out=out)
-                row[:count] = out
+        fields: tuple[Array, ...] = (
+            self._positions,
+            self._velocities,
+            self._weights,
+            self._ids,
+        )
+        rows = [
+            row for field in fields for row in (field if field.ndim == 2 else (field,))
+        ]
+        for row in rows:
+            out = scratch.view(row.dtype)[:count]
+            if host:
+                # mode="clip" skips the bounds check and buffered copy of "raise"
+                np.take(row, order, out=out, mode="clip")
+            else:
+                xp.take(row, order, out=out)
+            row[:count] = out
 
     def sort_by_key(self, keys: Array, num_keys: int | None = None) -> Array | None:
         """Reorder all fields by ``keys`` (stable) and drop the dead markers.
