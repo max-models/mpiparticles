@@ -63,6 +63,14 @@ class StoreSnapshot:
         return int(self.alive.shape[0])
 
 
+def _narrowest_key_dtype(num_keys: int) -> np.dtype:
+    """Return the narrowest unsigned integer type that holds ``0 .. num_keys``."""
+    for dtype in (np.uint8, np.uint16, np.uint32):
+        if num_keys <= np.iinfo(dtype).max:
+            return np.dtype(dtype)
+    return np.dtype(np.int64)
+
+
 class ParticleStore:
     """Markers of one rank in component-major arrays of equal length.
 
@@ -419,9 +427,14 @@ class ParticleStore:
             int(alive_keys.min()) < 0 or int(alive_keys.max()) >= num_keys
         ):
             raise ValueError(f"an alive key is outside 0 .. {num_keys - 1}")
-        binned = xp.where(alive, keys, num_keys)
+        # the radix sort takes one pass per byte of the key: the narrowest type that
+        # holds 0 .. num_keys sorts several times faster than int64 (same order)
+        narrow = _narrowest_key_dtype(num_keys)
+        binned = xp.where(alive, keys, num_keys).astype(narrow, copy=False)
         sorted_keys, order = xp.algorithms.sort_by_key(binned)
-        starts = xp.searchsorted(sorted_keys, xp.arange(num_keys + 1), side="left")
+        starts = xp.searchsorted(
+            sorted_keys, xp.arange(num_keys + 1, dtype=narrow), side="left"
+        )
         return xp.to_numpy(starts).astype(xp.int64), order
 
     def _gather(self, order: Array) -> None:

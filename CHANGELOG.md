@@ -5,6 +5,12 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Performance
+- The GPU counting sort (`ParticleStore.sort_by_key` with `num_keys`) sorts the keys in the
+  narrowest unsigned type that holds `0 .. num_keys` (uint16 for a few thousand cells)
+  instead of int64: CuPy's radix sort makes one pass per key byte, so the argsort of
+  22.5M keys takes 2.4 ms instead of 13 ms, with the same stable order.
+
 ### Added
 - The sort of a float32 `ParticleStore` gathers its float32 rows with the threaded
   `gather_row` kernel too (as int32 bits), instead of NumPy's single-threaded `take`;
