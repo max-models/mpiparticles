@@ -495,18 +495,21 @@ def test_the_relativity_helpers_keep_the_array_kind():
 
 
 @pytest.mark.parametrize("implementation", ["pyccel", "numpy"])
-def test_gather_row_reorders_a_row_in_place(implementation: str) -> None:
+@pytest.mark.parametrize(
+    ("dtype", "bits"), [(np.float64, np.int64), (np.float32, np.int32)]
+)
+def test_gather_row_reorders_a_row_in_place(implementation: str, dtype, bits) -> None:
     from mpiparticles.kernels.gather_row import kernel
 
     host = kernel.host_kernel.kernel
     if not host.available(implementation):
         pytest.skip(f"no {implementation} version: {host.errors.get(implementation)}")
     rng = np.random.default_rng(3)
-    values = rng.random(50_000)
+    values = rng.random(50_000).astype(dtype)
     order = rng.permutation(60_000)[:40_000]
     order = order[order < 50_000].astype(np.int64)
     row = values.copy()
-    scratch = np.empty(len(order) + 5, dtype=np.int64)
-    host.get(implementation)(row.view(np.int64), order, scratch)
+    scratch = np.empty(len(order) + 5, dtype=bits)
+    host.get(implementation)(row.view(bits), order, scratch)
     np.testing.assert_array_equal(row[: len(order)], values[order])
     np.testing.assert_array_equal(row[len(order) :], values[len(order) :])

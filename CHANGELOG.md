@@ -6,6 +6,9 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- The sort of a float32 `ParticleStore` gathers its float32 rows with the threaded
+  `gather_row` kernel too (as int32 bits), instead of NumPy's single-threaded `take`;
+  `gather_row` is generic over int32 and int64 rows (a Pyccel `TypeVar`).
 - `SurfaceSource` and `object_surface_segments` take any shape with simgeometry's
   `outlines()`, such as an emitter tip (`EmitterTip2D`): its loops as polylines of chords at
   most a thousandth of its size. A cylindrical surface source emits nothing from the segments
