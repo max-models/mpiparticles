@@ -14,6 +14,7 @@ from mpiparticles._profiling import PROFILE_TAGS
 from mpiparticles._types import Array
 from mpiparticles.ids import IdAllocator
 from mpiparticles.kernels.counting_sort import kernel as COUNTING_SORT
+from mpiparticles.kernels.gather_row import kernel as GATHER_ROW
 
 #: The factor by which :meth:`ParticleStore.reserve` grows the storage. A quarter
 #: rather than doubling: a store holds at most a quarter more columns than it
@@ -424,12 +425,15 @@ class ParticleStore:
         """Make the columns ``order`` the first ``len(order)`` columns of the storage.
 
         In place, one row at a time through one scratch row: the sort needs eight
-        bytes per column on top of the storage, not a second set of it.
+        bytes per column on top of the storage, not a second set of it. On the host the
+        8-byte rows are gathered by the compiled kernel ``gather_row``, on all threads.
         """
         count = int(order.shape[0])
         # int64 is the widest field (the ids); a view of it serves the float rows
         scratch = xp.empty(count, dtype=xp.int64)
         host = xp.get_array_backend(order) == "numpy"
+        if host:
+            order = np.ascontiguousarray(order, dtype=np.int64)
         fields: tuple[Array, ...] = (
             self._positions,
             self._velocities,
@@ -440,6 +444,10 @@ class ParticleStore:
             row for field in fields for row in (field if field.ndim == 2 else (field,))
         ]
         for row in rows:
+            if host and row.dtype.itemsize == 8:
+                # the bits of a float64 or int64 row, on all threads
+                GATHER_ROW(row.view(xp.int64), order, scratch)
+                continue
             out = scratch.view(row.dtype)[:count]
             if host:
                 # mode="clip" skips the bounds check and buffered copy of "raise"
