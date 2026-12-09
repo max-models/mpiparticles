@@ -484,3 +484,47 @@ def test_every_row_of_a_float32_store_is_gathered_by_the_kernel(monkeypatch):
     assert len(gathered) == rows
     assert gathered.count((np.dtype(np.int32), np.dtype(np.int32))) == rows - 1
     assert gathered[-1] == (np.dtype(np.int64), np.dtype(np.int64))
+
+
+@pytest.mark.parametrize(
+    ("num_keys", "expected"),
+    [(4, np.uint8), (255, np.uint8), (256, np.uint16), (70_000, np.uint32)],
+)
+def test_the_gpu_sort_keys_are_the_narrowest_type_that_holds_the_dead_key(
+    num_keys, expected
+):
+    from mpiparticles.store import _narrowest_key_dtype
+
+    # the dead markers take the key num_keys, so it must fit too
+    assert _narrowest_key_dtype(num_keys) == expected
+    assert _narrowest_key_dtype(2**40) == np.int64
+
+
+@pytest.mark.parametrize("num_keys", [4, 300, 70_000])
+def test_the_counting_sort_on_a_gpu_is_the_stable_sort_of_the_alive(num_keys):
+    cupy = pytest.importorskip("cupy")
+    try:
+        cupy.cuda.runtime.getDeviceCount()
+    except cupy.cuda.runtime.CUDARuntimeError:
+        pytest.skip("no CUDA device")
+    rng = np.random.default_rng(3)
+    n = 5000
+    x, v = rng.random((1, n)), rng.random((1, n))
+    keys = rng.integers(0, num_keys, n)
+    alive = rng.random(n) > 0.2
+    order = np.flatnonzero(alive)[np.argsort(keys[alive], kind="stable")]
+    previous = xp.get_backend()
+    xp.set_backend("cupy")
+    try:
+        store = ParticleStore(1, 1, capacity=n)
+        store.add(cupy.asarray(x), cupy.asarray(v))
+        store.deactivate(cupy.asarray(~alive))
+        starts = store.sort_by_key(cupy.asarray(keys), num_keys=num_keys)
+        count = store.length
+        np.testing.assert_array_equal(
+            cupy.asnumpy(store.positions[:, :count]), x[:, order]
+        )
+    finally:
+        xp.set_backend(previous)
+    counts = np.bincount(keys[alive], minlength=num_keys)
+    np.testing.assert_array_equal(starts, [0, *np.cumsum(counts)])
