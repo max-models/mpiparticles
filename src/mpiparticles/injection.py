@@ -1060,8 +1060,9 @@ class ReemissionSource(_Source):
     The "net" cathode of Boeuf and Chaudhury (2013): the cathode emits a fixed net
     current density, and every particle that returns to it is emitted again. This source
     emits, at ``position`` along x, as many particles as the wall has absorbed
-    (``absorbed_weight()``, cumulative physical particles per unit area or depth) plus
-    ``net_current_density / |q|`` per second.
+    (``absorbed_weight()``, cumulative physical particles per unit area in 1-D, per unit
+    depth in 2-D) plus ``net_current_density / |q|`` per second and unit area: in 2-D
+    that is ``net_current_density / |q|`` times the length of ``y_range`` per unit depth.
 
     The normal velocity component is drawn from the flux distribution of a Maxwellian
     at ``temperature_ev`` and points along ``direction``; the others are Gaussian. In
@@ -1134,13 +1135,16 @@ class ReemissionSource(_Source):
         ndim = species.ndim
         if ndim not in (1, 2):
             raise ValueError("ReemissionSource is a point in 1-D or a line in 2-D")
-        if ndim == 2 and self._y_range is None:
-            raise ValueError("a 2-D ReemissionSource needs a y_range")
+        # markers carry particles per unit area in 1-D and per unit depth in 2-D
+        extent = 1.0
+        if ndim == 2:
+            if self._y_range is None:
+                raise ValueError("a 2-D ReemissionSource needs a y_range")
+            extent = self._y_range[1] - self._y_range[0]
         self._elapsed += dt
         absorbed = 0.0 if self._absorbed_weight is None else self._absorbed_weight()
-        wanted = (
-            absorbed + self._net_current_density / abs(species.charge) * self._elapsed
-        ) * self._flux_fraction
+        net = self._net_current_density / abs(species.charge) * extent * self._elapsed
+        wanted = (absorbed + net) * self._flux_fraction
         weight = species.weight
         num = int(np.floor((wanted - self._emitted_weight) / weight))
         if num <= 0:

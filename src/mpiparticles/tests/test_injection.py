@@ -464,6 +464,26 @@ def test_reemission_net_current_alone_emits_at_the_set_rate() -> None:
     assert source.emitted_weight == pytest.approx(emitted * 1.0e6)
 
 
+def test_reemission_net_current_in_2d_is_per_unit_depth() -> None:
+    # 0.03 A/m^2 over a line of 4 cm: 0.03 * 0.04 A per metre of depth
+    electrons = Species(ndim=2, nvel=3, weight=1.0e5)
+    source = ReemissionSource(
+        position=1e-6, net_current_density=0.03, y_range=(0.01, 0.05), rng=1
+    )
+    emitted = sum(electrons.inject(source, 1.0e-9) for _ in range(1000))
+    assert emitted == pytest.approx(0.03 * 0.04 / constants.e * 1.0e-6 / 1.0e5, abs=1)
+    # the absorbed particles are added to it unchanged
+    both = ReemissionSource(
+        position=1e-6,
+        absorbed_weight=lambda: 5.0e7,
+        net_current_density=0.03,
+        y_range=(0.01, 0.05),
+        rng=1,
+    )
+    other = Species(ndim=2, nvel=3, weight=1.0e5)
+    assert other.inject(both, 1.0e-6) == pytest.approx(emitted + 500, abs=1)
+
+
 def test_every_absorbed_particle_is_emitted_again() -> None:
     electrons = Species(ndim=1, nvel=3, weight=10.0)
     absorbed = {"w": 0.0}

@@ -54,6 +54,9 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   2 ms against 4.4 ms for the radix argsort.
 
 ### Fixed
+- `ReemissionSource` in 2-D emits its net current per unit depth: `net_current_density /
+  |q|` times the length of `y_range`. It left the length out, so a 4 cm line emitted 25
+  times the set current density (0.75 instead of 0.03 A/m²).
 - The `mpiparticles.relativity` helpers return arrays of the kind they are given: a NumPy
   array stays a NumPy array with the CuPy backend (they used `xp.asarray`, which moved it to
   the device), so host codes such as beamtracer can use them under CuPy.
