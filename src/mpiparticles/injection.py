@@ -1135,12 +1135,14 @@ class ReemissionSource(_Source):
         ndim = species.ndim
         if ndim not in (1, 2):
             raise ValueError("ReemissionSource is a point in 1-D or a line in 2-D")
-        if ndim == 2 and self._y_range is None:
-            raise ValueError("a 2-D ReemissionSource needs a y_range")
+        # markers carry particles per unit area in 1-D and per unit depth in 2-D
+        extent = 1.0
+        if ndim == 2:
+            if self._y_range is None:
+                raise ValueError("a 2-D ReemissionSource needs a y_range")
+            extent = self._y_range[1] - self._y_range[0]
         self._elapsed += dt
         absorbed = 0.0 if self._absorbed_weight is None else self._absorbed_weight()
-        # markers carry particles per unit area in 1-D and per unit depth in 2-D
-        extent = 1.0 if ndim == 1 else self._y_range[1] - self._y_range[0]
         net = self._net_current_density / abs(species.charge) * extent * self._elapsed
         wanted = (absorbed + net) * self._flux_fraction
         weight = species.weight
