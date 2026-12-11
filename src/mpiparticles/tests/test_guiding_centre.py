@@ -353,7 +353,7 @@ def test_nothing_to_push():
 def test_a_single_marker_view_with_other_strides_is_pushed() -> None:
     """A ``(3, 1)`` column of a wider array: C-contiguous to NumPy, not to Pyccel."""
 
-    def uniform(points):
+    def uniform_fields(points):
         count = points.shape[1]
         e = np.tile([[1.0], [0.0], [0.0]], count)
         b = np.tile([[0.0], [0.0], [1.0]], count)
@@ -363,6 +363,8 @@ def test_a_single_marker_view_with_other_strides_is_pushed() -> None:
     stored[0, 2] = 3.0
     velocities = stored[:, 2:3]
     positions = np.zeros((2, 1))
-    mp.guiding_centre_step(positions, velocities, uniform, dt=2.0, charge=1.0, mass=1.0)
+    mp.guiding_centre_step(
+        positions, velocities, uniform_fields, dt=2.0, charge=1.0, mass=1.0
+    )
     assert np.allclose(positions.ravel(), [0.0, -2.0])
     assert np.linalg.norm(stored[:, 2]) == pytest.approx(3.0)

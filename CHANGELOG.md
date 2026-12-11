@@ -22,8 +22,7 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   velocities (`maxwellian_velocities`), the flux-weighted speeds of a plane source
   (`flux_speeds`), `quiet_start` (a Hammersley set) and `radical_inverse`, and importance
   sampling (`ImportanceSampling`, `PositionBias`): markers drawn from a sampling distribution
-  with weight factors `f / s`. Every draw takes a NumPy or CuPy generator (`make_generator`,
-  `as_generator`). `mpiparticles.injection`: the timestep sources `PlanarFluxInjector1D` and
+  with weight factors `f / s`. Every draw takes a NumPy or CuPy generator (`as_generator`). `mpiparticles.injection`: the timestep sources `PlanarFluxInjector1D` and
   `PlanarFluxInjector2D` (with `planar_flux_injector`), `UniformVolumeSource` and
   `ProfiledVolumeSource` (`cosine_profile`), `ChargeBalanceSource`, `ReemissionSource`,
   `SurfaceSource` and `SurfaceConversionSource` (`object_surface_segments`) and
@@ -33,6 +32,11 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   method cards of the sources). Tutorial "Loading markers".
 
 ### Changed
+- `as_generator(None)` returns the shared process generator of cunumpy's
+  `random_streams` instead of a fresh generator seeded by the operating system, so that
+  `random_streams.seed(seed, rank)` reproduces the draws of sources created without a seed.
+  `make_generator`, `normal` and `uniform` are gone from `mpiparticles.sampling`: use
+  `as_generator` and `random_streams.normal` and `random_streams.uniform` (with `rng=`).
 - The GPU counting sort (`ParticleStore.sort_by_key` with `num_keys`) sorts the keys in the
   narrowest unsigned type that holds `0 .. num_keys` (uint16 for a few thousand cells)
   instead of int64: CuPy's radix sort makes one pass per key byte, so the argsort of

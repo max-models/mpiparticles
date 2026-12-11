@@ -5,6 +5,7 @@ from __future__ import annotations
 import cunumpy as xp
 import numpy as np
 import pytest
+from cunumpy.rng import random_streams
 from scipy import special
 
 from mpiparticles.sampling import (
@@ -12,10 +13,7 @@ from mpiparticles.sampling import (
     PositionBias,
     as_generator,
     flux_speeds,
-    make_generator,
     maxwellian_velocities,
-    normal,
-    uniform,
 )
 
 
@@ -25,18 +23,32 @@ def _host(array) -> np.ndarray:
 
 @pytest.fixture
 def rng():
-    return make_generator(1234)
+    return as_generator(1234)
 
 
 def test_generators_from_seeds_are_reproducible() -> None:
     a = as_generator(5).random(4)
-    b = as_generator(make_generator(5)).random(4)
+    b = as_generator(as_generator(np.int64(5))).random(4)
     np.testing.assert_array_equal(_host(a), _host(b))
-    assert as_generator(None).random(3).shape == (3,)
-    host = make_generator(1, backend="numpy")
+    host = as_generator(1, backend="numpy")
     assert isinstance(host, np.random.Generator)
-    assert normal(host, 1.0, 0.0, 3).tolist() == [1.0, 1.0, 1.0]
-    assert np.all(uniform(host, 2.0, 3.0, 100) >= 2.0)
+    assert as_generator(host) is host
+
+
+def test_as_generator_shares_the_process_stream() -> None:
+    """None gives the shared generator of random_streams, reproducible by its seed."""
+    random_streams.seed(7, rank=3)
+    shared = as_generator(None)
+    assert shared is random_streams.generator()
+    assert as_generator(None, backend="numpy") is random_streams.generator("numpy")
+    first = _host(maxwellian_velocities(as_generator(None), 5, 2, 1.0))
+    random_streams.seed(7, rank=3)
+    again = _host(maxwellian_velocities(as_generator(None), 5, 2, 1.0))
+    np.testing.assert_array_equal(first, again)
+    random_streams.seed(7, rank=4)
+    other_rank = _host(maxwellian_velocities(as_generator(None), 5, 2, 1.0))
+    assert not np.array_equal(first, other_rank)
+    random_streams.seed(None)
 
 
 def test_maxwellian_and_flux_draws_have_their_moments(rng) -> None:
@@ -96,7 +108,7 @@ def test_tail_estimate_has_lower_variance_with_hot_sampling() -> None:
     def estimates(sampling: ImportanceSampling) -> np.ndarray:
         values = []
         for seed in range(40):
-            v, w = sampling.sample_maxwellian(make_generator(seed), num, 1, v_th)
+            v, w = sampling.sample_maxwellian(as_generator(seed), num, 1, v_th)
             values.append(np.sum(_host(w)[np.abs(_host(v)[0]) > cut]) / num)
         return np.asarray(values)
 

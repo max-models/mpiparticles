@@ -48,19 +48,14 @@ from typing import Any
 
 import cunumpy as xp
 import numpy as np
+from cunumpy.rng import random_streams
 from methodcard import method
 from scipy import constants
 from simgeometry.boundingbox import BoundingBox
 from simgeometry.cylindrical import radial_weight_factors
 
 from mpiparticles._types import Array
-from mpiparticles.sampling import (
-    ImportanceSampling,
-    as_generator,
-    flux_speeds,
-    normal,
-    uniform,
-)
+from mpiparticles.sampling import ImportanceSampling, as_generator, flux_speeds
 from mpiparticles.store import ParticleStore
 
 #: Points of the table the inverse CDF of a profiled source is interpolated from.
@@ -273,7 +268,8 @@ class PlanarFluxInjector1D(_CountedSource):
     current_density : float
         Magnitude of the current density [A/m^2].
     rng : generator, int or None
-        The random generator, or a seed for a new one.
+        The random generator, or a seed for a new one; None takes the
+        process stream (`as_generator`).
     direction : float, optional
         ``+1`` or ``-1``; None for balanced flux both ways.
     sampling : ImportanceSampling, optional
@@ -447,7 +443,8 @@ class PlanarFluxInjector2D(_CountedSource):
     inject_direction : float, optional
         +1 to inject towards +x, -1 towards -x, None both ways with equal flux.
     rng : generator, int or None
-        The random generator, or a seed for a new one.
+        The random generator, or a seed for a new one; None takes the
+        process stream (`as_generator`).
     transverse : str
         ``"thermal"`` (Maxwellian v_y) or ``"cold"`` (v_y = 0).
     rethermalize : bool
@@ -518,13 +515,13 @@ class PlanarFluxInjector2D(_CountedSource):
         if self._transverse == "cold":
             vy = xp.zeros(num)
         else:
-            vy = normal(self._rng, 0.0, v_th, num)
+            vy = random_streams.normal(0.0, v_th, num, rng=self._rng)
         return xp.stack([vx, vy], axis=0)
 
     def _draw_positions(self, num: int) -> Array:
         """Positions ``(2, num)`` on the source line: fixed x, uniform y (or r)."""
         x_pos = xp.full(num, self._x_source)
-        y_pos = uniform(self._rng, self._y_lo, self._y_hi, num)
+        y_pos = random_streams.uniform(self._y_lo, self._y_hi, num, rng=self._rng)
         return xp.stack([x_pos, y_pos], axis=0)
 
     def _sample_biased(self, num: int, v_th: float) -> tuple[Array, Array, Array]:
@@ -629,7 +626,7 @@ class PlanarFluxInjector2D(_CountedSource):
             extra = xp.zeros((species.nvel - 2, num))
             if self.cylindrical and self._transverse != "cold":
                 # the azimuthal velocity of a thermal ring
-                extra[0] = normal(self._rng, 0.0, v_th, num)
+                extra[0] = random_streams.normal(0.0, v_th, num, rng=self._rng)
             velocities = xp.concatenate([velocities, extra], axis=0)
         return positions, velocities, weights
 
@@ -658,7 +655,9 @@ class PlanarFluxInjector2D(_CountedSource):
             num_markers, thermal_velocity, thermalization=True
         )
         if self.cylindrical and self._transverse != "cold":
-            azimuthal = normal(self._rng, 0.0, thermal_velocity, num_markers)
+            azimuthal = random_streams.normal(
+                0.0, thermal_velocity, num_markers, rng=self._rng
+            )
             velocities = xp.concatenate([velocities, azimuthal[None, :]], axis=0)
         return velocities
 
@@ -680,7 +679,8 @@ def planar_flux_injector(
     sampling : ImportanceSampling, optional
         Importance sampling of the injected markers.
     rng : generator, int or None
-        The random generator, or a seed for a new one.
+        The random generator, or a seed for a new one; None takes the
+        process stream (`as_generator`).
 
     Returns
     -------
@@ -736,7 +736,8 @@ class UniformVolumeSource(_CountedSource):
     rate : float
         Physical particles created per second (per unit transverse extent).
     rng : generator, int or None
-        The random generator, or a seed for a new one.
+        The random generator, or a seed for a new one; None takes the
+        process stream (`as_generator`).
     sampling : ImportanceSampling, optional
         Importance sampling: markers are drawn from its sampling distribution and
         carry ``f / s`` in their weight.
@@ -820,8 +821,8 @@ class UniformVolumeSource(_CountedSource):
         weights = xp.full(num, species.weight)
         if self._sampling is None:
             positions = self._draw_positions(num)
-            velocities = normal(
-                self._rng, 0.0, species.thermal_velocity, size=(nvel, num)
+            velocities = random_streams.normal(
+                0.0, species.thermal_velocity, size=(nvel, num), rng=self._rng
             )
             if self.cylindrical:
                 # rings uniform in r, weighted ~ r: a uniform creation rate per volume
@@ -875,7 +876,8 @@ class ProfiledVolumeSource(UniformVolumeSource):
     axis : int
         The axis of the profile.
     rng : generator, int or None
-        The random generator, or a seed for a new one.
+        The random generator, or a seed for a new one; None takes the
+        process stream (`as_generator`).
     pair_rng : generator, int or None
         The generator of the positions; ``rng`` if None.
     sampling : ImportanceSampling, optional
@@ -990,7 +992,8 @@ class ChargeBalanceSource(_Source):
     temperature_ev : float, optional
         Temperature of the emitted Maxwellian [eV]; the species' when None.
     rng : generator, int or None
-        The random generator, or a seed for a new one.
+        The random generator, or a seed for a new one; None takes the
+        process stream (`as_generator`).
     """
 
     def __init__(
@@ -1036,7 +1039,9 @@ class ChargeBalanceSource(_Source):
         positions[0] = self._position
         low, high = self._y_range
         positions[1] = low + (high - low) * self._rng.random(size=num)
-        velocities = normal(self._rng, 0.0, v_th, size=(species.nvel, num))
+        velocities = random_streams.normal(
+            0.0, v_th, size=(species.nvel, num), rng=self._rng
+        )
         return positions, velocities, xp.full(num, weight)
 
 
@@ -1083,7 +1088,8 @@ class ReemissionSource(_Source):
     y_range : tuple of float, optional
         The y extent of a 2-D plane [m].
     rng : generator, int or None
-        The random generator, or a seed for a new one.
+        The random generator, or a seed for a new one; None takes the
+        process stream (`as_generator`).
     """
 
     def __init__(
@@ -1156,7 +1162,9 @@ class ReemissionSource(_Source):
         if self._y_range is not None and ndim == 2:
             low, high = self._y_range
             positions[1] = low + (high - low) * self._rng.random(size=num)
-        velocities = normal(self._rng, 0.0, v_th, size=(species.nvel, num))
+        velocities = random_streams.normal(
+            0.0, v_th, size=(species.nvel, num), rng=self._rng
+        )
         # the flux distribution of the normal component
         velocities[0] = self._direction * flux_speeds(self._rng, num, v_th)
         return positions, velocities, xp.full(num, weight)
@@ -1371,7 +1379,8 @@ class SurfaceSource(_CountedSource):
     offset : float
         Distance of the emission points outside the surface [m].
     rng : generator, int or None
-        A NumPy generator, or a seed for a new one.
+        A NumPy generator, or a seed for a new one; None takes the
+        process stream (`as_generator`).
     sampling : ImportanceSampling, optional
         Importance sampling of the emitted markers.
     resolution : int
@@ -1764,7 +1773,8 @@ class SurfaceConversionSource(SurfaceSource):
     offset : float
         Distance of the emission points outside the surface [m].
     rng : generator, int or None
-        A NumPy generator, or a seed for a new one.
+        A NumPy generator, or a seed for a new one; None takes the
+        process stream (`as_generator`).
     """
 
     #: The emission is not a fixed rate the ranks share (see the class doc).
@@ -1977,7 +1987,8 @@ class DirectedSource(_CountedSource):
     radius : float
         Radius of the emitting disc [m]; 0 is a point.
     rng : generator, int or None
-        A NumPy generator, or a seed for a new one.
+        A NumPy generator, or a seed for a new one; None takes the
+        process stream (`as_generator`).
     """
 
     @staticmethod

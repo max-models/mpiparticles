@@ -1,10 +1,9 @@
 """Draw markers: Maxwellian and flux-weighted velocities, quiet starts, importance sampling.
 
 Every draw takes a random generator, ``rng``: a ``numpy.random.Generator`` or a
-``cupy.random.Generator`` (CuPy's lacks some of NumPy's methods, so `normal` and
-`uniform` derive them from ``random`` and ``standard_normal``). A code that seeds its
-generators keeps its runs reproducible; `make_generator` creates one from a seed on the
-active cunumpy backend.
+``cupy.random.Generator``. `as_generator` turns a seed into a generator on the active
+cunumpy backend, and None into the process stream of ``cunumpy.rng.random_streams``, so
+a code that seeds its generators, or that stream, keeps its runs reproducible.
 
 `maxwellian_velocities` draws a Maxwellian, `flux_speeds` the normal speeds of the
 one-way flux of a Maxwellian through a plane, and `quiet_start` a low-discrepancy set
@@ -53,6 +52,7 @@ from typing import Any
 
 import cunumpy as xp
 import numpy as np
+from cunumpy.rng import random_streams
 from methodcard import method
 from scipy.special import ndtri
 
@@ -66,101 +66,29 @@ MEAN_BIAS_SAMPLES = 1 << 16
 _PRIMES = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29)
 
 
-def make_generator(seed: int | None = None, backend: str | None = None) -> Any:
-    """Return a new random generator of ``backend`` (the active cunumpy one by default).
-
-    Parameters
-    ----------
-    seed : int, optional
-        The seed; None seeds from the operating system.
-    backend : str, optional
-        ``"numpy"`` for a host generator whatever the active backend; the active backend of
-        cunumpy (CuPy's generator on the GPU) by default.
-
-    Returns
-    -------
-    numpy.random.Generator or cupy.random.Generator
-        The generator.
-    """
-    backend = xp.get_backend() if backend is None else backend
-    if backend == "numpy":
-        return np.random.default_rng(seed)
-    return xp.random.default_rng(seed)
-
-
 def as_generator(rng: Any, backend: str | None = None) -> Any:
-    """Return ``rng`` if it is a generator, else a new one seeded with it.
+    """Return ``rng`` if it is a generator, else the one ``random_streams`` gives for it.
 
     Parameters
     ----------
     rng : generator, int or None
-        A NumPy or CuPy generator, used as it is; an int seeds a new one; None gives an
-        unseeded one.
+        A NumPy or CuPy generator, used as it is; an int seeds a new one; None gives the
+        shared process generator of ``cunumpy.rng.random_streams``, seeded with
+        ``random_streams.seed`` (from the operating system if it is not seeded).
     backend : str, optional
-        Backend of a new generator (`make_generator`).
+        ``"numpy"`` for a host generator whatever the active backend; the active backend
+        of cunumpy by default.
 
     Returns
     -------
     numpy.random.Generator or cupy.random.Generator
         The generator.
     """
-    if rng is None or isinstance(rng, (int, np.integer)):
-        return make_generator(None if rng is None else int(rng), backend)
+    if rng is None:
+        return random_streams.make_generator(None, backend)
+    if isinstance(rng, (int, np.integer)):
+        return random_streams.make_generator(int(rng), backend)
     return rng
-
-
-def normal(
-    rng: Any,
-    loc: float | Array = 0.0,
-    scale: float | Array = 1.0,
-    size: int | tuple[int, ...] | None = None,
-) -> Array:
-    """Return normal samples from ``rng``, also from a CuPy generator.
-
-    Parameters
-    ----------
-    rng : numpy.random.Generator or cupy.random.Generator
-        The generator.
-    loc, scale : float or array
-        Mean and standard deviation.
-    size : int or tuple of int, optional
-        Shape of the samples.
-
-    Returns
-    -------
-    array
-        The samples, on the generator's device.
-    """
-    if hasattr(rng, "normal"):
-        return rng.normal(loc=loc, scale=scale, size=size)
-    return loc + scale * rng.standard_normal(size=size)  # pragma: no cover - CuPy
-
-
-def uniform(
-    rng: Any,
-    low: float | Array = 0.0,
-    high: float | Array = 1.0,
-    size: int | tuple[int, ...] | None = None,
-) -> Array:
-    """Return uniform samples in ``[low, high)`` from ``rng``, also from a CuPy generator.
-
-    Parameters
-    ----------
-    rng : numpy.random.Generator or cupy.random.Generator
-        The generator.
-    low, high : float or array
-        The bounds.
-    size : int or tuple of int, optional
-        Shape of the samples.
-
-    Returns
-    -------
-    array
-        The samples, on the generator's device.
-    """
-    if hasattr(rng, "uniform"):
-        return rng.uniform(low=low, high=high, size=size)
-    return low + (high - low) * rng.random(size=size)  # pragma: no cover - CuPy
 
 
 def _namespace(array: Array) -> Any:
@@ -194,7 +122,9 @@ def maxwellian_velocities(
     array, shape (nvel, num_markers)
         The velocities.
     """
-    return normal(rng, 0.0, float(thermal_velocity), (nvel, num_markers))
+    return random_streams.normal(
+        0.0, float(thermal_velocity), (nvel, num_markers), rng=rng
+    )
 
 
 @method(
@@ -705,10 +635,7 @@ __all__ = [
     "PositionBias",
     "as_generator",
     "flux_speeds",
-    "make_generator",
     "maxwellian_velocities",
-    "normal",
     "quiet_start",
     "radical_inverse",
-    "uniform",
 ]
