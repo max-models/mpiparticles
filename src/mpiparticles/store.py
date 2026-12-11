@@ -320,6 +320,68 @@ class ParticleStore:
         self._length += count
         return new_ids
 
+    def replace_rows(
+        self,
+        rows: Array,
+        positions: Array,
+        velocities: Array,
+        weights: Array,
+        ids: Array,
+    ) -> None:
+        """Put other alive markers into the existing ``rows``, keeping their ``ids``.
+
+        For markers that arrive where others left (:func:`~mpiparticles.migrate`):
+        the arrivals take the leavers' rows, so the store gains no dead rows and
+        the other rows do not move. ``length`` stays the same.
+
+        Parameters
+        ----------
+        rows : array of int, shape (n,)
+            Distinct rows below ``length``.
+        positions : array, shape (ndim, n)
+            Component-major positions.
+        velocities : array, shape (nvel, n)
+            Component-major velocities.
+        weights : array, shape (n,)
+            Weights.
+        ids : array of int, shape (n,)
+            The markers' ids, kept; the allocator moves past them.
+
+        Raises
+        ------
+        ValueError
+            If a shape does not match or a row is outside ``[0, length)``.
+        """
+        rows = xp.asarray(rows, dtype=xp.int64)
+        count = int(rows.shape[0])
+        positions = xp.asarray(positions, dtype=self._dtype)
+        velocities = xp.asarray(velocities, dtype=self._dtype)
+        weights = xp.asarray(weights, dtype=self._dtype)
+        ids = xp.asarray(ids)
+        if (
+            rows.ndim != 1
+            or positions.shape != (self._ndim, count)
+            or velocities.shape != (self._nvel, count)
+            or weights.shape != (count,)
+            or ids.shape != (count,)
+            or ids.dtype.kind not in "iu"
+        ):
+            raise ValueError(
+                f"replace_rows needs {count} rows with positions ({self._ndim}, n), "
+                f"velocities ({self._nvel}, n), weights (n,) and integer ids (n,)"
+            )
+        if count == 0:
+            return
+        if bool(xp.any((rows < 0) | (rows >= self._length))):
+            raise ValueError(f"rows must be below length {self._length}")
+        ids = ids.astype(xp.int64)
+        self._allocator.advance_past(ids)
+        self._positions[:, rows] = positions
+        self._velocities[:, rows] = velocities
+        self._weights[rows] = weights
+        self._alive[rows] = True
+        self._ids[rows] = ids
+
     def deactivate(self, mask: Array) -> None:
         """Mark markers as dead; ``mask`` is a bool array over ``[:length]``.
 

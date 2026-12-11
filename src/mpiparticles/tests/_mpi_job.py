@@ -27,7 +27,7 @@ from mpiparticles import (
 
 COMM = MPI.COMM_WORLD
 RANK, SIZE = COMM.Get_rank(), COMM.Get_size()
-PROC_SIZES = {2: (2, 1), 4: (2, 2)}[SIZE]
+PROC_SIZES = {2: (2, 1), 3: (3, 1), 4: (2, 2)}[SIZE]
 NMARKERS = 200
 
 
@@ -126,7 +126,9 @@ def main() -> None:
     assert len(destinations) == sent and destinations.max(initial=0) < SIZE
     total_sent = COMM.allreduce(sent)
     assert total_sent == COMM.allreduce(received) and total_sent > 0
-    assert store.length == length_before + received  # dead leavers stay until compact
+    # arrivals take the leavers' rows: only the extra arrivals grow the store
+    assert store.length == length_before + max(0, received - sent)
+    assert store.num_alive == length_before - sent + received
     check_state(store, deco, ids_before)
 
     # everything is home now: a second migration sends nothing but still runs

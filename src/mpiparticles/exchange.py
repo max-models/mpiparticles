@@ -21,6 +21,46 @@ def _leavers(store: ParticleStore, decomposition: Decomposition) -> Array:
     return xp.nonzero(store.alive[:end] & ~owned)[0]
 
 
+def _place_arrivals(
+    store: ParticleStore, leaving: Array, arrived: Array, arrived_ids: Array
+) -> None:
+    """Put the arrivals into the leavers' rows; append the rest, kill the rows left over.
+
+    ``leaving`` are the rows that were sent away, ``arrived`` the received
+    ``(position, velocity, weight)`` rows and ``arrived_ids`` their ids. The
+    first arrivals take the leavers' rows, so a steady exchange adds no dead
+    rows and the markers that stayed keep their rows; the leaver rows without
+    an arrival die (the next compaction drops them), the arrivals without a
+    leaver row are appended.
+    """
+    ndim, nvel = store.ndim, store.nvel
+    count = int(leaving.shape[0])
+    received = int(arrived_ids.shape[0])
+    columns = arrived.T
+    filled = min(count, received)
+    if filled:
+        rows = leaving[:filled]
+        store.replace_rows(
+            rows,
+            columns[:ndim, :filled],
+            columns[ndim : ndim + nvel, :filled],
+            columns[ndim + nvel, :filled],
+            arrived_ids[:filled],
+        )
+    if count > filled:
+        mask = xp.zeros(store.length, dtype=bool)
+        mask[leaving[filled:]] = True
+        store.deactivate(mask)
+    if received > filled:
+        extra = columns[:, filled:]
+        store.add(
+            extra[:ndim],
+            extra[ndim : ndim + nvel],
+            extra[ndim + nvel],
+            ids=arrived_ids[filled:],
+        )
+
+
 @sp.profile("mpiparticles.migrate", tags=PROFILE_TAGS)
 def migrate(store: ParticleStore, decomposition: Decomposition) -> tuple[int, int]:
     """Send the markers that left this rank's subdomain to their owners.
@@ -31,9 +71,13 @@ def migrate(store: ParticleStore, decomposition: Decomposition) -> tuple[int, in
     for them alone, and they are sent with :func:`mpiarray.migrate` as two
     arrays, one float matrix with a row ``(position, velocity, weight)`` per
     marker and the ids as a separate int64 array, so ids are never cast to float
-    and stay exact above ``2**53``. The leavers are marked dead here (the next
-    :meth:`~ParticleStore.compact` drops them) and the arrivals are appended
-    with their ids kept.
+    and stay exact above ``2**53``. The arrivals, with their ids kept, take the
+    rows of the leavers; arrivals beyond that are appended, and leaver rows
+    left without an arrival are marked dead (the next
+    :meth:`~ParticleStore.compact` drops them). So a steady exchange adds no
+    dead rows, the markers that stayed keep their rows, and the cost goes with
+    the number of markers that move, not with the store; a row number taken
+    before the call may hold another marker after it.
 
     With one rank (a serial run) nothing is exchanged and no MPI call is made.
 
@@ -76,20 +120,8 @@ def migrate(store: ParticleStore, decomposition: Decomposition) -> tuple[int, in
     arrived, arrived_ids = mpa.migrate(
         destinations, packed, leaving_ids, comm=decomposition.comm
     )
-    if count:
-        mask = xp.zeros(store.length, dtype=bool)
-        mask[leaving] = True
-        store.deactivate(mask)
-    received = int(arrived_ids.shape[0])
-    if received:
-        columns = arrived.T
-        store.add(
-            columns[:ndim],
-            columns[ndim : ndim + nvel],
-            columns[ndim + nvel],
-            ids=arrived_ids,
-        )
-    return count, received
+    _place_arrivals(store, leaving, arrived, arrived_ids)
+    return count, int(arrived_ids.shape[0])
 
 
 @sp.profile("mpiparticles.keep_owned", tags=PROFILE_TAGS)

@@ -1,0 +1,154 @@
+"""Where the arrivals of a migration go: the rows of the leavers, then the end."""
+
+import cunumpy as xp
+import numpy as np
+import pytest
+
+from mpiparticles import IdAllocator, ParticleStore
+from mpiparticles.exchange import _place_arrivals
+
+
+def host(array):
+    return np.asarray(xp.to_numpy(array))
+
+
+def make_store(count=6):
+    """A 1D1V store whose marker ``i`` has position ``i``, velocity ``10 i`` and weight ``i + 1``."""
+    store = ParticleStore(1, 1, id_allocator=IdAllocator(0, 2))
+    values = np.arange(count, dtype=float)
+    store.add(
+        xp.asarray(values[None]), xp.asarray(10 * values[None]), xp.asarray(values + 1)
+    )
+    return store
+
+
+def arrivals(count, first_id=1001):
+    """``count`` received rows ``(position, velocity, weight)`` and their ids."""
+    values = 100.0 + np.arange(count)
+    rows = np.stack([values, 10 * values, values + 1], axis=1)
+    return xp.asarray(rows), xp.asarray(first_id + 2 * np.arange(count, dtype=np.int64))
+
+
+def place(store, leaving, count):
+    rows, ids = arrivals(count)
+    _place_arrivals(store, xp.asarray(np.asarray(leaving, dtype=np.int64)), rows, ids)
+    return host(ids)
+
+
+def row_ids(store):
+    return host(store.ids[: store.length])
+
+
+def row_alive(store):
+    return host(store.alive[: store.length])
+
+
+def test_arrivals_take_the_rows_of_the_leavers():
+    store = make_store()
+    ids_before = row_ids(store)
+    new = place(store, [1, 4], 2)
+    assert store.length == 6
+    assert row_alive(store).all()
+    assert row_ids(store)[1] == new[0] and row_ids(store)[4] == new[1]
+    assert host(store.positions[0, :6])[[1, 4]].tolist() == [100.0, 101.0]
+    assert host(store.velocities[0, :6])[[1, 4]].tolist() == [1000.0, 1010.0]
+    assert host(store.weights[:6])[[1, 4]].tolist() == [101.0, 102.0]
+    stayed = [0, 2, 3, 5]
+    assert (row_ids(store)[stayed] == ids_before[stayed]).all()
+
+
+def test_rows_of_markers_that_stayed_are_unchanged():
+    store = make_store()
+    before = [
+        host(a).copy() for a in (store.positions, store.velocities, store.weights)
+    ]
+    place(store, [2], 3)
+    stayed = [0, 1, 3, 4, 5]
+    after = [host(a) for a in (store.positions, store.velocities, store.weights)]
+    for old, new in zip(before, after, strict=True):
+        assert np.array_equal(old[..., stayed], new[..., stayed])
+
+
+def test_leaver_rows_without_arrival_stay_dead():
+    store = make_store()
+    new = place(store, [1, 3, 4], 1)
+    assert store.length == 6
+    assert row_ids(store)[1] == new[0] and row_alive(store)[1]
+    assert row_alive(store).tolist() == [True, True, True, False, False, True]
+    assert store.num_alive == 4
+
+
+def test_extra_arrivals_are_appended():
+    store = make_store()
+    new = place(store, [2], 3)
+    assert store.length == 8
+    assert row_alive(store).all()
+    assert row_ids(store)[2] == new[0]
+    assert row_ids(store)[6:].tolist() == new[1:].tolist()
+    assert host(store.positions[0, 6:8]).tolist() == [101.0, 102.0]
+    assert host(store.weights[6:8]).tolist() == [102.0, 103.0]
+
+
+def test_only_leavers():
+    store = make_store()
+    place(store, [0, 5], 0)
+    assert store.length == 6
+    assert row_alive(store).tolist() == [False, True, True, True, True, False]
+
+
+def test_only_arrivals():
+    store = make_store(0)
+    new = place(store, [], 2)
+    assert store.length == 2 and row_ids(store).tolist() == new.tolist()
+
+
+def test_dead_rows_are_not_filled():
+    store = make_store()
+    mask = np.zeros(6, dtype=bool)
+    mask[2] = True  # absorbed at a wall before the migration
+    store.deactivate(xp.asarray(mask))
+    place(store, [4], 2)
+    assert not row_alive(store)[2]
+    assert row_alive(store)[4]
+    assert store.length == 7
+
+
+def test_ids_stay_unique_after_new_markers():
+    store = make_store()
+    place(store, [1], 3)  # arrival ids up to 1005
+    added = host(store.add(xp.zeros((1, 4)), xp.zeros((1, 4))))
+    ids = row_ids(store)
+    assert len(np.unique(ids)) == len(ids)
+    assert added.min() > 1005
+
+
+@pytest.mark.parametrize(
+    "rows, count",
+    [([6], 1), ([-1], 1), ([0, 1], 1)],
+    ids=["past-length", "negative", "rows-and-data-differ"],
+)
+def test_replace_rows_refuses_bad_rows(rows, count):
+    store = make_store()
+    data, ids = arrivals(count)
+    columns = data.T
+    with pytest.raises(ValueError):
+        store.replace_rows(
+            xp.asarray(np.asarray(rows, dtype=np.int64)),
+            columns[:1],
+            columns[1:2],
+            columns[2],
+            ids,
+        )
+
+
+def test_replace_rows_with_nothing_changes_nothing():
+    store = make_store()
+    before = row_ids(store).copy()
+    store.replace_rows(
+        xp.zeros(0, dtype=np.int64),
+        xp.zeros((1, 0)),
+        xp.zeros((1, 0)),
+        xp.zeros(0),
+        xp.zeros(0, dtype=np.int64),
+    )
+    assert store.length == 6 and (row_ids(store) == before).all()
