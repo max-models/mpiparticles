@@ -72,7 +72,7 @@ docs/                  Astro/Starlight site: guides (md), hero.py, live demo, to
 | `lorentz_factor`, `proper_velocity`, `coordinate_velocity`, `kinetic_energy`, `SPEED_OF_LIGHT` | `relativity.py` | Conversions for the relativistic push. | |
 | `guiding_centre_step`, `guiding_centre_push`, `magnetic_moment` | `guiding_centre.py` | Drift-kinetic kick-drift step; fields given as a callable `fields(points) -> (E, B, grad_B, kappa)`. | |
 | `ImportanceSampling`, `PositionBias` | `sampling.py` | Draw from a sampling distribution `s` and weight by `f / s` (temperature ratio, drift, position bias). | `sample_maxwellian`, `sample_flux_speeds`, `sample_transverse`, `sample_positions`, `mean_bias` |
-| `maxwellian_velocities`, `flux_speeds`, `quiet_start`, `radical_inverse`, `make_generator`, `as_generator`, `normal`, `uniform` | `sampling.py` | Basic draws on a NumPy or CuPy generator. | |
+| `maxwellian_velocities`, `flux_speeds`, `quiet_start`, `radical_inverse`, `as_generator` | `sampling.py` | Basic draws on a NumPy or CuPy generator; `as_generator` gives cunumpy's `random_streams` generators. | |
 | `MarkerSpecies` | `injection.py` | Charge, mass, marker weight, thermal speed, `ndim`, `nvel` of an emitted species. | `thermal_velocity_at` |
 | Sources | `injection.py` | `PlanarFluxInjector1D/2D` (+ `planar_flux_injector`), `UniformVolumeSource`, `ProfiledVolumeSource` (+ `cosine_profile`), `ChargeBalanceSource`, `ReemissionSource`, `SurfaceSource`, `SurfaceConversionSource`, `DirectedSource` (+ `orthonormal_frame`). | `emit(dt, species)`, `inject(store, dt, species)`, `flux_fraction`, `markers_per_step` |
 | `KERNELS`, `metal_kernel` | `kernels/catalog.py` | The compiled kernels by name; the Metal versions on request. | |

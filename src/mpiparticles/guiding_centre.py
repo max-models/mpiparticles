@@ -134,13 +134,13 @@ def guiding_centre_step(
     Examples
     --------
     >>> import numpy as np
-    >>> def uniform(points):  # E_x = 1 V/m, B_z = 1 T: E x B drift of -1 m/s along y
+    >>> def uniform_fields(points):  # E_x = 1 V/m, B_z = 1 T: E x B drift of -1 m/s along y
     ...     n = points.shape[1]
     ...     e = np.tile([[1.0], [0.0], [0.0]], n)
     ...     b = np.tile([[0.0], [0.0], [1.0]], n)
     ...     return e, b, np.zeros((3, n)), np.zeros((3, n))
     >>> x, v = np.zeros((2, 1)), np.array([[3.0], [0.0], [0.0]])
-    >>> guiding_centre_step(x, v, uniform, dt=2.0, charge=1.0, mass=1.0)
+    >>> guiding_centre_step(x, v, uniform_fields, dt=2.0, charge=1.0, mass=1.0)
     >>> x.ravel(), np.round(np.linalg.norm(v), 12)
     (array([ 0., -2.]), np.float64(3.0))
     """
