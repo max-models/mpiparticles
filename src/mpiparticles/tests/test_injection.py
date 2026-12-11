@@ -18,6 +18,7 @@ from mpiparticles.injection import (
     MarkerSpecies,
     PlanarFluxInjector1D,
     PlanarFluxInjector2D,
+    PlanarFluxInjector3D,
     ProfiledVolumeSource,
     ReemissionSource,
     SurfaceConversionSource,
@@ -280,10 +281,91 @@ def test_planar_flux_injector_on_a_box() -> None:
     )
     assert isinstance(two, PlanarFluxInjector2D)
     assert two.bounding_box.upper_bound == (0.5, 2.0)
+    three = planar_flux_injector(
+        BoundingBox(lower_bound=(0.5, 0.0, 1.0), upper_bound=(1.0, 2.0, 3.0)), 1.0
+    )
+    assert isinstance(three, PlanarFluxInjector3D)
+    assert three.bounding_box.upper_bound == (0.5, 2.0, 3.0)
+    assert three.area == pytest.approx(4.0)
     with pytest.raises(NotImplementedError):
         planar_flux_injector(
-            BoundingBox(lower_bound=(0.0,) * 3, upper_bound=(1.0,) * 3), 1.0
+            BoundingBox(lower_bound=(0.0,) * 3, upper_bound=(1.0,) * 3),
+            1.0,
+            sampling=ImportanceSampling(),
         )
+
+
+@pytest.mark.parametrize("shape", ["rectangle", "ellipse"])
+def test_planar_flux_3d_emits_the_current_over_the_patch(shape: str) -> None:
+    species = Species(ndim=3, nvel=3, weight=1.0)
+    source = PlanarFluxInjector3D(
+        0.1, 0.0, 2.0, -1.0, 1.0, 1.0e5 * constants.e, rng=3, shape=shape
+    )
+    area = 4.0 if shape == "rectangle" else np.pi
+    assert source.area == pytest.approx(area) and source.shape == shape
+    created = species.inject(source, 1.0)
+    assert created == int(np.floor(1.0e5 * area))
+    x, y, z = species.positions
+    np.testing.assert_allclose(x, 0.1)
+    if shape == "rectangle":
+        assert y.min() >= 0.0 and y.max() <= 2.0 and z.min() >= -1.0 and z.max() <= 1.0
+    else:
+        radius = np.hypot(y - 1.0, z)
+        assert radius.max() <= 1.0
+        # uniform over the disc: half the markers within 1/sqrt(2)
+        assert np.mean(radius < np.sqrt(0.5)) == pytest.approx(0.5, abs=0.01)
+    v = species.velocities
+    assert np.all(v[0] > 0.0)
+    assert np.mean(v[0]) == pytest.approx(species.v_th * np.sqrt(np.pi / 2.0), rel=0.02)
+    for component in (v[1], v[2]):
+        assert np.std(component) == pytest.approx(species.v_th, rel=0.02)
+    assert source.position == 0.1 and source.direction == 1.0
+    assert source.sampling is None and source.bounding_box.ndim == 3
+    assert source.current_density == pytest.approx(1.0e5 * constants.e)
+
+
+def test_planar_flux_3d_cold_balanced_and_rethermalized() -> None:
+    source = PlanarFluxInjector3D(
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        1.0,
+        1.0e4 * constants.e,
+        None,
+        rng=2,
+        transverse="cold",
+        rethermalize=True,
+    )
+    assert source.rethermalizes and source.direction is None
+    _, velocities, _ = source.emit(1.0, Species(ndim=3, nvel=3).info)
+    v = _host(velocities)
+    np.testing.assert_array_equal(v[1:], 0.0)
+    assert abs(np.sum(np.sign(v[0]))) <= 1
+    resampled = _host(source.sample_thermalized_velocities(5, 1.0))
+    assert resampled.shape == (3, 5)
+    source.flux_fraction = 0.5
+    assert source.markers_per_step(constants.e, 1.0, 1.0) == 5_000
+    assert source.markers_per_step(constants.e, 1.0, 0.0) == 0
+
+
+def test_planar_flux_3d_checks() -> None:
+    for args, kwargs in (
+        ((0.0, 0.0, 1.0, 0.0, 1.0, -1.0), {}),
+        ((0.0, 1.0, 0.0, 0.0, 1.0, 1.0), {}),
+        ((0.0, 0.0, 1.0, 1.0, 1.0, 1.0), {}),
+        ((0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0), {}),
+        ((0.0, 0.0, 1.0, 0.0, 1.0, 1.0), {"shape": "disc"}),
+        ((0.0, 0.0, 1.0, 0.0, 1.0, 1.0), {"transverse": "warm"}),
+    ):
+        with pytest.raises(ValueError):
+            PlanarFluxInjector3D(*args, **kwargs)
+    source = PlanarFluxInjector3D(0.0, 0.0, 1.0, 0.0, 1.0, 1.0)
+    with pytest.raises(ValueError, match="3-D"):
+        source.emit(1.0, Species(ndim=2, nvel=3).info)
+    for args in ((-1, 1.0), (1, -1.0)):
+        with pytest.raises(ValueError):
+            source.sample_thermalized_velocities(*args)
 
 
 # Volume sources

@@ -8,8 +8,9 @@ the numbers of position and velocity components. Every source carries the fracti
 a marker it could not emit to the next step, so its long-time rate is exact, and
 creates only ``flux_fraction`` of its rate (``1 / P`` when ``P`` ranks share it).
 
-- `PlanarFluxInjector1D` and `PlanarFluxInjector2D`: a current density through a plane
-  (a point in 1D, a line in 2D), with flux-weighted half-Maxwellian normal speeds;
+- `PlanarFluxInjector1D`, `PlanarFluxInjector2D` and `PlanarFluxInjector3D`: a current
+  density through a plane (a point in 1D, a line in 2D, a rectangle or an ellipse in 3D),
+  with flux-weighted half-Maxwellian normal speeds;
   `planar_flux_injector` picks one for a box. Their ``sample_thermalized_velocities``
   gives fresh velocities to markers a code finds crossing the plane.
 - `UniformVolumeSource` and `ProfiledVolumeSource`: a rate in a box, uniform or with a
@@ -662,18 +663,240 @@ class PlanarFluxInjector2D(_CountedSource):
         return velocities
 
 
+@method(
+    equations={
+        "markers": r"N^n = \left\lfloor \frac{J\,A\,\Delta t\, f_P}{|q|\, w} + r^{n-1} \right\rfloor, \qquad A = (y_1 - y_0)(z_1 - z_0) \ \text{or} \ \tfrac{\pi}{4}(y_1 - y_0)(z_1 - z_0)",
+        "speeds": r"v_x = \pm v_\mathrm{th}\sqrt{-2\ln(1 - u)}, \qquad v_y, v_z \sim \mathcal{N}(0, v_\mathrm{th}^2) \ \text{or} \ 0",
+    },
+    assumptions=(
+        r"a uniform current density over a rectangle, or over the ellipse inscribed in it, on the plane $x = x_0$",
+        r"the fractional marker $r$ is carried, so the long-time current is exact",
+    ),
+)
+class PlanarFluxInjector3D(_CountedSource):
+    """Inject 3-D markers from a patch of the plane ``x = x_source`` each time step.
+
+    The patch is the rectangle ``[y_lo, y_hi] x [z_lo, z_hi]`` (``shape="rectangle"``) or the
+    ellipse inscribed in it (``shape="ellipse"``; a disc for a square), and the rate is a
+    current density *J* [A/m^2] uniform over it. The normal velocity is drawn from the
+    flux-weighted half-Maxwellian towards ``inject_direction`` (``None`` alternates +x and -x
+    in balanced pairs); the tangential ones are Maxwellian (``transverse="thermal"``) or zero
+    (``"cold"``).
+
+    With ``rethermalize=True`` the patch's plane is also a thermalization plane: a code gives
+    markers crossing it fresh velocities from ``sample_thermalized_velocities``.
+
+    Parameters
+    ----------
+    x_source : float
+        x-coordinate of the emitting plane [m].
+    y_lo, y_hi : float
+        y-extent of the patch [m].
+    z_lo, z_hi : float
+        z-extent of the patch [m].
+    current_density : float
+        Magnitude of the current density [A/m^2].
+    inject_direction : float, optional
+        +1 to inject towards +x, -1 towards -x, None both ways with equal flux.
+    rng : generator, int or None
+        The random generator, or a seed for a new one; None takes the
+        process stream (`as_generator`).
+    shape : str
+        ``"rectangle"`` or ``"ellipse"`` (inscribed in the rectangle).
+    transverse : str
+        ``"thermal"`` (Maxwellian v_y, v_z) or ``"cold"`` (v_y = v_z = 0).
+    rethermalize : bool
+        Whether a code resamples the velocities of markers crossing the plane.
+    """
+
+    def __init__(
+        self,
+        x_source: float,
+        y_lo: float,
+        y_hi: float,
+        z_lo: float,
+        z_hi: float,
+        current_density: float,
+        inject_direction: float | None = 1.0,
+        rng: Any = None,
+        *,
+        shape: str = "rectangle",
+        transverse: str = "thermal",
+        rethermalize: bool = False,
+    ) -> None:
+        """Initialize the 3-D planar flux source."""
+        if current_density < 0.0:
+            raise ValueError("current_density must be >= 0")
+        if y_hi <= y_lo or z_hi <= z_lo:
+            raise ValueError("y_hi must be > y_lo and z_hi > z_lo")
+        if inject_direction is not None and inject_direction == 0.0:
+            raise ValueError("inject_direction must be non-zero when provided")
+        if shape not in ("rectangle", "ellipse"):
+            raise ValueError("shape must be 'rectangle' or 'ellipse'")
+        if transverse not in ("thermal", "cold"):
+            raise ValueError("transverse must be 'thermal' or 'cold'")
+        self._x_source = float(x_source)
+        self._y = (float(y_lo), float(y_hi))
+        self._z = (float(z_lo), float(z_hi))
+        self._current_density = float(current_density)
+        self._inject_direction = (
+            None
+            if inject_direction is None
+            else (1.0 if inject_direction > 0.0 else -1.0)
+        )
+        self._shape = shape
+        self._transverse = transverse
+        self.rethermalizes = bool(rethermalize)
+        self._rng = as_generator(rng)
+        self._next_direction = 1.0
+        self._next_thermalization_direction = 1.0
+        self._bounding_box = BoundingBox(
+            lower_bound=(self._x_source, self._y[0], self._z[0]),
+            upper_bound=(self._x_source, self._y[1], self._z[1]),
+        )
+
+    def _directions(self, num: int, thermalization: bool) -> Array:
+        if self._inject_direction is not None:
+            return xp.full(num, self._inject_direction, dtype=float)
+        if thermalization:
+            directions, self._next_thermalization_direction = _balanced(
+                num, self._next_thermalization_direction
+            )
+        else:
+            directions, self._next_direction = _balanced(num, self._next_direction)
+        return directions
+
+    def _velocities(self, num: int, v_th: float, thermalization: bool) -> Array:
+        vx = self._directions(num, thermalization) * flux_speeds(self._rng, num, v_th)
+        if self._transverse == "cold":
+            return xp.stack([vx, xp.zeros(num), xp.zeros(num)], axis=0)
+        vy = random_streams.normal(0.0, v_th, num, rng=self._rng)
+        vz = random_streams.normal(0.0, v_th, num, rng=self._rng)
+        return xp.stack([vx, vy, vz], axis=0)
+
+    def _draw_positions(self, num: int) -> Array:
+        """Positions ``(3, num)`` uniform over the patch."""
+        x_pos = xp.full(num, self._x_source)
+        if self._shape == "rectangle":
+            y_pos = random_streams.uniform(*self._y, num, rng=self._rng)
+            z_pos = random_streams.uniform(*self._z, num, rng=self._rng)
+        else:
+            radius = xp.sqrt(random_streams.uniform(0.0, 1.0, num, rng=self._rng))
+            angle = random_streams.uniform(0.0, 2.0 * np.pi, num, rng=self._rng)
+            y_pos = 0.5 * (self._y[0] + self._y[1]) + 0.5 * (
+                self._y[1] - self._y[0]
+            ) * radius * xp.cos(angle)
+            z_pos = 0.5 * (self._z[0] + self._z[1]) + 0.5 * (
+                self._z[1] - self._z[0]
+            ) * radius * xp.sin(angle)
+        return xp.stack([x_pos, y_pos, z_pos], axis=0)
+
+    @property
+    def area(self) -> float:
+        """Return the area of the emitting patch [m^2]."""
+        rectangle = (self._y[1] - self._y[0]) * (self._z[1] - self._z[0])
+        return rectangle if self._shape == "rectangle" else 0.25 * np.pi * rectangle
+
+    @property
+    def shape(self) -> str:
+        """Return the shape of the patch, ``"rectangle"`` or ``"ellipse"``."""
+        return self._shape
+
+    @property
+    def current_density(self) -> float:
+        """Return the source current-density magnitude [A/m^2]."""
+        return self._current_density
+
+    @property
+    def bounding_box(self) -> BoundingBox:
+        """Return the zero-thickness bounds of the patch."""
+        return self._bounding_box
+
+    @property
+    def position(self) -> float:
+        """Return the thermalization plane ``x = x_source``."""
+        return self._x_source
+
+    @property
+    def direction(self) -> float | None:
+        """Return the fixed injection direction, or None for balanced +-x."""
+        return self._inject_direction
+
+    @property
+    def sampling(self) -> None:
+        """Return None: the 3-D source has no importance sampling."""
+        return None
+
+    def markers_per_step(self, charge: float, weight: float, dt: float) -> int:
+        """Return the marker count of one step, carrying the fractional remainder.
+
+        Parameters
+        ----------
+        charge : float
+            Charge of a physical particle [C].
+        weight : float
+            Physical particles per marker.
+        dt : float
+            The time step [s].
+
+        Returns
+        -------
+        int
+            The number of markers.
+        """
+        per_area = self._current_density * self._flux_fraction * dt / abs(charge)
+        return self._count(per_area * self.area / weight)
+
+    def emit(self, dt: float, species: MarkerSpecies) -> tuple[Array, Array, Array]:
+        """Return one step's markers (see `_Source.emit`)."""
+        if species.ndim != 3:
+            raise ValueError("PlanarFluxInjector3D only supports 3-D species")
+        num = self.markers_per_step(species.charge, species.weight, dt)
+        if num == 0:
+            return _empty(species)
+        positions = self._draw_positions(num)
+        velocities = self._velocities(
+            num, species.thermal_velocity, thermalization=False
+        )
+        return positions, velocities, xp.full(num, species.weight)
+
+    def sample_thermalized_velocities(
+        self, num_markers: int, thermal_velocity: float
+    ) -> Array:
+        """Return source velocities for markers crossing the plane.
+
+        Parameters
+        ----------
+        num_markers : int
+            The number of markers.
+        thermal_velocity : float
+            The thermal speed [m/s].
+
+        Returns
+        -------
+        array, shape (3, num_markers)
+            The velocities.
+        """
+        if num_markers < 0:
+            raise ValueError("num_markers must be >= 0")
+        if thermal_velocity < 0.0:
+            raise ValueError("thermal_velocity must be >= 0")
+        return self._velocities(num_markers, thermal_velocity, thermalization=True)
+
+
 def planar_flux_injector(
     box: BoundingBox,
     current_density: float,
     sampling: ImportanceSampling | None = None,
     rng: Any = None,
-) -> PlanarFluxInjector1D | PlanarFluxInjector2D:
+) -> PlanarFluxInjector1D | PlanarFluxInjector2D | PlanarFluxInjector3D:
     """Return the planar flux source on the lower ``x`` face of ``box``.
 
     Parameters
     ----------
     box : BoundingBox
-        A 1-D or 2-D box; in 2-D the line spans its ``y`` extent.
+        A 1-D, 2-D or 3-D box; in 2-D the line spans its ``y`` extent, in 3-D the
+        rectangle its ``y`` and ``z`` extents.
     current_density : float
         The current density [A/m^2] emitted from ``x = box.lower_bound[0]``.
     sampling : ImportanceSampling, optional
@@ -684,7 +907,7 @@ def planar_flux_injector(
 
     Returns
     -------
-    PlanarFluxInjector1D or PlanarFluxInjector2D
+    PlanarFluxInjector1D, PlanarFluxInjector2D or PlanarFluxInjector3D
         The source.
     """
     lower, upper = box.lower_bound, box.upper_bound
@@ -704,7 +927,19 @@ def planar_flux_injector(
             rng=rng,
             sampling=sampling,
         )
-    raise NotImplementedError("planar-flux injection is only supported in 1-D and 2-D.")
+    if sampling is not None:
+        raise NotImplementedError(
+            "the 3-D planar-flux source has no importance sampling"
+        )
+    return PlanarFluxInjector3D(
+        x_source=lower[0],
+        y_lo=lower[1],
+        y_hi=upper[1],
+        z_lo=lower[2],
+        z_hi=upper[2],
+        current_density=current_density,
+        rng=rng,
+    )
 
 
 @method(
@@ -2187,6 +2422,7 @@ __all__ = [
     "MarkerSpecies",
     "PlanarFluxInjector1D",
     "PlanarFluxInjector2D",
+    "PlanarFluxInjector3D",
     "ProfiledVolumeSource",
     "ReemissionSource",
     "SurfaceConversionSource",
