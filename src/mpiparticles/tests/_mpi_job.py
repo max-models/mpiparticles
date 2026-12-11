@@ -179,6 +179,30 @@ def main() -> None:
         rtol=1e-12,
     )
 
+    # the regions inside a migration, with the tag on
+    import scope_profiler as sp
+
+    sp.reset()
+    sp.setup(output=None, enable_tags=["mpiparticles"])
+    store.positions[:, : store.length] = xp.asarray(
+        np.random.default_rng(RANK).uniform(0.0, 1.0, size=(2, store.length))
+    )
+    migrate(store, deco)
+    results = sp.finalize(verbose=False, return_results=True)
+    sp.reset()
+    # the results are gathered on rank 0
+    names = set(results.region_names) if RANK == 0 else None
+    assert (
+        RANK != 0
+        or {
+            "mpiparticles.migrate",
+            "mpiparticles.migrate.leavers",
+            "mpiparticles.migrate.exchange",
+            "mpiparticles.migrate.place",
+        }
+        <= names
+    ), names
+
     if RANK == 0:
         print(f"OK size={SIZE} big={big} sent={total_sent}")
 

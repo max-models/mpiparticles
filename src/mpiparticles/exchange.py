@@ -12,6 +12,7 @@ from mpiparticles.decomposition import Decomposition
 from mpiparticles.store import ParticleStore
 
 
+@sp.profile("mpiparticles.migrate.leavers", tags=PROFILE_TAGS)
 def _leavers(store: ParticleStore, decomposition: Decomposition) -> Array:
     """Return the indices of the alive markers this rank does not own."""
     end = store.length
@@ -21,6 +22,7 @@ def _leavers(store: ParticleStore, decomposition: Decomposition) -> Array:
     return xp.nonzero(store.alive[:end] & ~owned)[0]
 
 
+@sp.profile("mpiparticles.migrate.place", tags=PROFILE_TAGS)
 def _place_arrivals(
     store: ParticleStore, leaving: Array, arrived: Array, arrived_ids: Array
 ) -> None:
@@ -117,9 +119,11 @@ def migrate(store: ParticleStore, decomposition: Decomposition) -> tuple[int, in
         destinations = xp.zeros(0, dtype=xp.int64)
         packed = xp.zeros((0, ndim + nvel + 1), dtype=store.dtype)
         leaving_ids = xp.zeros(0, dtype=xp.int64)
-    arrived, arrived_ids = mpa.migrate(
-        destinations, packed, leaving_ids, comm=decomposition.comm
-    )
+    # the collective: its time includes the wait for the slowest rank
+    with sp.region("mpiparticles.migrate.exchange", tags=PROFILE_TAGS):
+        arrived, arrived_ids = mpa.migrate(
+            destinations, packed, leaving_ids, comm=decomposition.comm
+        )
     _place_arrivals(store, leaving, arrived, arrived_ids)
     return count, int(arrived_ids.shape[0])
 
