@@ -1,4 +1,4 @@
-"""Run the MPI job under ``mpiexec -n 2`` and ``-n 4`` (skipped without MPI)."""
+"""Run the MPI job under ``mpiexec -n 2``, ``-n 3`` and ``-n 4`` (skipped without MPI)."""
 
 import importlib.util
 import os
@@ -32,7 +32,7 @@ def run(size, *args):
     )
 
 
-@pytest.mark.parametrize("size", [2, 4])
+@pytest.mark.parametrize("size", [2, 3, 4])
 @pytest.mark.parametrize("args", [(), ("big",)], ids=["ids", "ids-above-2**53"])
 def test_migration_job(size, args):
     result = run(size, *args)

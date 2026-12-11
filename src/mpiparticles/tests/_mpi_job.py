@@ -27,7 +27,7 @@ from mpiparticles import (
 
 COMM = MPI.COMM_WORLD
 RANK, SIZE = COMM.Get_rank(), COMM.Get_size()
-PROC_SIZES = {2: (2, 1), 4: (2, 2)}[SIZE]
+PROC_SIZES = {2: (2, 1), 3: (3, 1), 4: (2, 2)}[SIZE]
 NMARKERS = 200
 
 
@@ -126,7 +126,9 @@ def main() -> None:
     assert len(destinations) == sent and destinations.max(initial=0) < SIZE
     total_sent = COMM.allreduce(sent)
     assert total_sent == COMM.allreduce(received) and total_sent > 0
-    assert store.length == length_before + received  # dead leavers stay until compact
+    # arrivals take the leavers' rows: only the extra arrivals grow the store
+    assert store.length == length_before + max(0, received - sent)
+    assert store.num_alive == length_before - sent + received
     check_state(store, deco, ids_before)
 
     # everything is home now: a second migration sends nothing but still runs
@@ -176,6 +178,30 @@ def main() -> None:
         phase_space_density(positions_all, velocities, weights_all, axes),
         rtol=1e-12,
     )
+
+    # the regions inside a migration, with the tag on
+    import scope_profiler as sp
+
+    sp.reset()
+    sp.setup(output=None, enable_tags=["mpiparticles"])
+    store.positions[:, : store.length] = xp.asarray(
+        np.random.default_rng(RANK).uniform(0.0, 1.0, size=(2, store.length))
+    )
+    migrate(store, deco)
+    results = sp.finalize(verbose=False, return_results=True)
+    sp.reset()
+    # the results are gathered on rank 0
+    names = set(results.region_names) if RANK == 0 else None
+    assert (
+        RANK != 0
+        or {
+            "mpiparticles.migrate",
+            "mpiparticles.migrate.leavers",
+            "mpiparticles.migrate.exchange",
+            "mpiparticles.migrate.place",
+        }
+        <= names
+    ), names
 
     if RANK == 0:
         print(f"OK size={SIZE} big={big} sent={total_sent}")
