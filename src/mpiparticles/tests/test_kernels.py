@@ -513,3 +513,48 @@ def test_gather_row_reorders_a_row_in_place(implementation: str, dtype, bits) ->
     host.get(implementation)(row.view(bits), order, scratch)
     np.testing.assert_array_equal(row[: len(order)], values[order])
     np.testing.assert_array_equal(row[len(order) :], values[len(order) :])
+
+
+@pytest.mark.parametrize("implementation", ["pyccel", "numpy"])
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_zero_dead_zeroes_only_the_dead_weights(implementation: str, dtype) -> None:
+    from mpiparticles.kernels.zero_dead import kernel
+
+    host = kernel.host_kernel.kernel
+    if not host.available(implementation):
+        pytest.skip(f"no {implementation} version: {host.errors.get(implementation)}")
+    rng = np.random.default_rng(4)
+    weights = (0.5 + rng.random(30_001)).astype(dtype)
+    alive = rng.random(30_001) > 0.1
+    expected = np.where(alive, weights, 0.0).astype(dtype)
+    # a slice of a longer row, as a window of the store hands it
+    storage = np.full(30_011, 7.0, dtype=dtype)
+    storage[3:30_004] = weights
+    view = storage[3:30_004]
+    host.get(implementation)(view, alive)
+    np.testing.assert_array_equal(view, expected)
+    assert (storage[:3] == 7.0).all() and (storage[30_004:] == 7.0).all()
+
+
+@pytest.mark.parametrize("implementation", ["pyccel", "numpy"])
+@pytest.mark.parametrize(
+    ("count", "chunks"), [(1, 4), (7, 64), (100_003, 64), (5_000, 1)]
+)
+def test_killed_rows_are_the_sorted_alive_to_dead_rows(
+    implementation: str, count: int, chunks: int
+) -> None:
+    from mpiparticles.kernels.killed_rows import kernel
+
+    host = kernel.host_kernel.kernel
+    if not host.available(implementation):
+        pytest.skip(f"no {implementation} version: {host.errors.get(implementation)}")
+    rng = np.random.default_rng(5)
+    before = rng.random(count) > 0.2
+    # a marker dead before stays dead; a few of the live ones die
+    after = before & (rng.random(count) > 0.01)
+    expected = np.flatnonzero(before & ~after)
+    rows = np.full(count + 1, -7, dtype=np.int64)
+    starts = np.zeros(chunks + 1, dtype=np.int64)
+    host.get(implementation)(before, after, starts, rows)
+    np.testing.assert_array_equal(rows[: starts[-1]], expected)
+    assert (rows[starts[-1] :] == -7).all()
