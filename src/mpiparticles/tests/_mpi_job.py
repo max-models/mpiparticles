@@ -147,6 +147,53 @@ def main() -> None:
     store.compact()
     check_state(store, deco, ids_before)
 
+    # several stores in one exchange, also with different velocity counts
+    original = mpiarray.migrate
+    calls = []
+
+    def counting(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    other = ParticleStore(2, 2, id_allocator=IdAllocator(RANK, SIZE, next_id=RANK))
+    rng = np.random.default_rng(200 + RANK)
+    added = other.add(
+        xp.asarray(rng.uniform(0.0, 1.0, size=(2, 120))), xp.zeros((2, 120))
+    )
+    other.velocities[:, :120] = xp.asarray(velocity_of(host(added))[:2])
+    other.weights[:120] = xp.asarray(weight_of(host(added)))
+    other_ids = set(gather_columns(other.active_ids(), COMM, root=None).tolist())
+    mpiarray.migrate = counting
+    try:
+        for _ in range(5):
+            for moved in (store, other):
+                count = moved.length
+                step = rng.uniform(-0.3, 0.3, size=(2, count))
+                moved.positions[:, :count] += xp.asarray(step)
+            counts = mpiparticles.migrate_all([store, other], deco)
+            assert len(counts) == 2
+            check_state(store, deco, ids_before)
+            assert global_count(other, COMM) == len(other_ids)
+            alive = other.alive[: other.length]
+            assert bool(
+                xp.all(~alive | deco.owned_mask(other.positions[:, : other.length]))
+            )
+            mine = host(other.active_ids())
+            assert (
+                set(gather_columns(other.active_ids(), COMM, root=None).tolist())
+                == other_ids
+            )
+            assert np.array_equal(
+                host(other.active_velocities()), velocity_of(mine)[:2]
+            )
+            assert np.array_equal(host(other.active_weights()), weight_of(mine))
+    finally:
+        mpiarray.migrate = original
+    assert len(calls) == 5, "one exchange per migration of both stores"
+    assert COMM.allreduce(sum(s for s, _ in counts)) == COMM.allreduce(
+        sum(r for _, r in counts)
+    )
+
     # markers every rank loaded alike: each keeps its share
     shared = ParticleStore(2, 3, id_allocator=IdAllocator(RANK, SIZE))
     points = np.random.default_rng(7).uniform(0.0, 1.0, size=(2, 500))

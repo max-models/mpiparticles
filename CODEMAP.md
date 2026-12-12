@@ -21,7 +21,7 @@ src/mpiparticles/
   store.py             ParticleStore, StoreSnapshot, MarkerView (the per-rank container)
   ids.py               IdAllocator: unique int64 ids by rank stride
   decomposition.py     Decomposition protocol, BoxDecomposition (reference)
-  exchange.py          migrate (collective), keep_owned
+  exchange.py          migrate, migrate_all (collective), keep_owned
   collective.py        global_count, gather_columns
   moments.py           velocity moments, moment_values for deposits, phase_space_density
   push.py              boris_push (on a store), boris_velocity (on plain arrays)
@@ -64,6 +64,7 @@ docs/                  Astro/Starlight site: guides (md), hero.py, live demo, to
 | `Decomposition` | `decomposition.py` | Protocol: `comm`, `rank`, `size`, `owners(x)`, `owned_mask(x)`. | (protocol) |
 | `BoxDecomposition` | `decomposition.py` | Box split into equal blocks, ranks row-major; periodic axes wrap; out-of-range positions go to the edge block. | `owners`, `owned_mask`, `bounds(rank)` |
 | `migrate` | `exchange.py` | Collective: sends the leavers with `mpiarray.migrate`, marks them dead, appends arrivals with their ids. | returns `(sent, received)` |
+| `migrate_all` | `exchange.py` | Collective: `migrate` of several stores in one exchange; a tag column says which store a row belongs to. | returns `[(sent, received), ...]` |
 | `keep_owned` | `exchange.py` | Not collective: drop markers this rank does not own (after a global load). | |
 | `global_count`, `gather_columns` | `collective.py` | Alive count over ranks; concatenate `(ncomp, n)` columns on the host. | |
 | `velocity_moments`, `moment_indices`, `moment_name`, `moment_values` | `moments.py` | Weighted moments `sum w v_i v_j ...` of every order up to `max_order`, each symmetric one once; `moment_values` gives the per-marker products for a grid deposit. | |
