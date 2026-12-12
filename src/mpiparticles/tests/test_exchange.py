@@ -1,11 +1,13 @@
 """Where the arrivals of a migration go: the rows of the leavers, then the end."""
 
+from types import SimpleNamespace
+
 import cunumpy as xp
 import numpy as np
 import pytest
 
-from mpiparticles import IdAllocator, ParticleStore
-from mpiparticles.exchange import _place_arrivals
+from mpiparticles import BoxDecomposition, IdAllocator, ParticleStore, migrate_all
+from mpiparticles.exchange import _pack, _place_arrivals, _unpack
 
 
 def host(array):
@@ -152,3 +154,35 @@ def test_replace_rows_with_nothing_changes_nothing():
         xp.zeros(0, dtype=np.int64),
     )
     assert store.length == 6 and (row_ids(store) == before).all()
+
+
+def test_rows_of_stores_with_fewer_velocities_are_padded_and_tagged():
+    store = make_store(4)
+    leaving = xp.asarray(np.array([1, 3], dtype=np.int64))
+    rows = host(_pack(store, leaving, 3, 2.0))
+    # (x, vx, 0, 0, weight, tag)
+    np.testing.assert_array_equal(
+        rows, [[1.0, 10.0, 0.0, 0.0, 2.0, 2.0], [3.0, 30.0, 0.0, 0.0, 4.0, 2.0]]
+    )
+    np.testing.assert_array_equal(
+        host(_unpack(store, xp.asarray(rows), 3)), [[1.0, 10.0, 2.0], [3.0, 30.0, 4.0]]
+    )
+
+
+def test_untagged_rows_of_full_width_are_unpacked_as_they_are():
+    store = make_store(3)
+    rows = _pack(store, xp.asarray(np.array([0, 2], dtype=np.int64)), 1, None)
+    assert _unpack(store, rows, 1) is rows
+
+
+def test_migrate_all_on_one_rank_moves_nothing():
+    stores = [make_store(3), make_store(2)]
+    deco = BoxDecomposition(None, [0.0], [10.0], [1])
+    assert migrate_all(stores, deco) == [(0, 0), (0, 0)]
+    assert migrate_all([], deco) == []
+
+
+def test_migrate_all_refuses_stores_of_different_dimensions():
+    deco = SimpleNamespace(size=2)
+    with pytest.raises(ValueError, match="same ndim"):
+        migrate_all([make_store(2), ParticleStore(2, 2)], deco)

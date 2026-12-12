@@ -33,7 +33,7 @@ import scope_profiler as sp
 from mpiparticles._profiling import PROFILE_TAGS
 from mpiparticles.collective import gather_columns, global_count
 from mpiparticles.decomposition import BoxDecomposition, Decomposition
-from mpiparticles.exchange import keep_owned, migrate
+from mpiparticles.exchange import keep_owned, migrate, migrate_all
 from mpiparticles.guiding_centre import (
     guiding_centre_push,
     guiding_centre_step,
@@ -94,6 +94,7 @@ __all__ = [
     "lorentz_factor",
     "magnetic_moment",
     "migrate",
+    "migrate_all",
     "moment_indices",
     "moment_name",
     "moment_values",

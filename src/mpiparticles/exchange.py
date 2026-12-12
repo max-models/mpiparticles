@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import cunumpy as xp
 import mpiarray as mpa
 import scope_profiler as sp
@@ -13,13 +15,16 @@ from mpiparticles.store import ParticleStore
 
 
 @sp.profile("mpiparticles.migrate.leavers", tags=PROFILE_TAGS)
-def _leavers(store: ParticleStore, decomposition: Decomposition) -> Array:
-    """Return the indices of the alive markers this rank does not own."""
+def _leavers(
+    store: ParticleStore, decomposition: Decomposition, start: int = 0
+) -> Array:
+    """Return the indices of the alive markers from row ``start`` on this rank does not own."""
     end = store.length
-    if end == 0:
+    if end <= start:
         return xp.zeros(0, dtype=xp.int64)
-    owned = decomposition.owned_mask(store.positions[:, :end])
-    return xp.nonzero(store.alive[:end] & ~owned)[0]
+    owned = decomposition.owned_mask(store.positions[:, start:end])
+    leaving = xp.nonzero(store.alive[start:end] & ~owned)[0]
+    return leaving + start if start else leaving
 
 
 @sp.profile("mpiparticles.migrate.place", tags=PROFILE_TAGS)
@@ -63,6 +68,78 @@ def _place_arrivals(
         )
 
 
+def _pack(store: ParticleStore, leaving: Array, nvel: int, tag: float | None) -> Array:
+    """Return the rows ``(position, velocity padded to nvel, weight[, tag])`` of ``leaving``."""
+    columns = [store.positions[:, leaving], store.velocities[:, leaving]]
+    pad = nvel - store.nvel
+    if pad:
+        columns.append(xp.zeros((pad, int(leaving.size)), dtype=store.dtype))
+    columns.append(store.weights[leaving][None, :])
+    if tag is not None:
+        columns.append(xp.full((1, int(leaving.size)), tag, dtype=store.dtype))
+    return xp.concatenate(columns, axis=0).T
+
+
+def _unpack(store: ParticleStore, rows: Array, nvel: int) -> Array:
+    """Return the columns ``(position, velocity, weight)`` of ``store`` from padded rows."""
+    ndim = store.ndim
+    if store.nvel == nvel and rows.shape[1] == ndim + nvel + 1:
+        return rows
+    return xp.concatenate(
+        [rows[:, : ndim + store.nvel], rows[:, ndim + nvel : ndim + nvel + 1]], axis=1
+    )
+
+
+def _migrate(
+    stores: tuple[ParticleStore, ...], decomposition: Decomposition
+) -> list[tuple[int, int]]:
+    """Migrate ``stores`` in one exchange; per store (sent, received)."""
+    if decomposition.size == 1 or not stores:
+        return [(0, 0)] * len(stores)
+    ndim, dtype = stores[0].ndim, stores[0].dtype
+    if any(s.ndim != ndim or s.dtype != dtype for s in stores):
+        raise ValueError("the stores of one migration need the same ndim and dtype")
+    nvel = max(s.nvel for s in stores)
+    tagged = len(stores) > 1
+    width = ndim + nvel + 1 + int(tagged)
+    leavings = [_leavers(store, decomposition) for store in stores]
+    destinations, packed, ids = [], [], []
+    for index, (store, leaving) in enumerate(zip(stores, leavings, strict=True)):
+        if not leaving.size:
+            continue
+        destinations.append(
+            xp.asarray(
+                decomposition.owners(store.positions[:, leaving]), dtype=xp.int64
+            )
+        )
+        packed.append(_pack(store, leaving, nvel, float(index) if tagged else None))
+        ids.append(store.ids[leaving])
+    if packed:
+        destinations = xp.concatenate(destinations)
+        packed = xp.ascontiguousarray(xp.concatenate(packed, axis=0))
+        ids = xp.concatenate(ids)
+    else:
+        destinations = xp.zeros(0, dtype=xp.int64)
+        packed = xp.zeros((0, width), dtype=dtype)
+        ids = xp.zeros(0, dtype=xp.int64)
+    # the collective: its time includes the wait for the slowest rank
+    with sp.region("mpiparticles.migrate.exchange", tags=PROFILE_TAGS):
+        arrived, arrived_ids = mpa.migrate(
+            destinations, packed, ids, comm=decomposition.comm
+        )
+    counts = []
+    owner = xp.rint(arrived[:, -1]).astype(xp.int64) if tagged else None
+    for index, (store, leaving) in enumerate(zip(stores, leavings, strict=True)):
+        if tagged:
+            mine = xp.nonzero(owner == index)[0]
+            rows, row_ids = arrived[mine], arrived_ids[mine]
+        else:
+            rows, row_ids = arrived, arrived_ids
+        _place_arrivals(store, leaving, _unpack(store, rows, nvel), row_ids)
+        counts.append((int(leaving.size), int(row_ids.shape[0])))
+    return counts
+
+
 @sp.profile("mpiparticles.migrate", tags=PROFILE_TAGS)
 def migrate(store: ParticleStore, decomposition: Decomposition) -> tuple[int, int]:
     """Send the markers that left this rank's subdomain to their owners.
@@ -82,6 +159,8 @@ def migrate(store: ParticleStore, decomposition: Decomposition) -> tuple[int, in
     before the call may hold another marker after it.
 
     With one rank (a serial run) nothing is exchanged and no MPI call is made.
+    Several stores (the species of a model) go in one exchange with
+    :func:`migrate_all`.
 
     Parameters
     ----------
@@ -95,52 +174,54 @@ def migrate(store: ParticleStore, decomposition: Decomposition) -> tuple[int, in
     tuple of int
         The number of markers sent away and received by this rank.
     """
-    if decomposition.size == 1:
-        return 0, 0
-    leaving = _leavers(store, decomposition)
-    count = int(leaving.size)
-    ndim, nvel = store.ndim, store.nvel
-    if count:
-        destinations = xp.asarray(
-            decomposition.owners(store.positions[:, leaving]), dtype=xp.int64
-        )
-        packed = xp.ascontiguousarray(
-            xp.concatenate(
-                [
-                    store.positions[:, leaving],
-                    store.velocities[:, leaving],
-                    store.weights[leaving][None, :],
-                ],
-                axis=0,
-            ).T
-        )
-        leaving_ids = store.ids[leaving]
-    else:
-        destinations = xp.zeros(0, dtype=xp.int64)
-        packed = xp.zeros((0, ndim + nvel + 1), dtype=store.dtype)
-        leaving_ids = xp.zeros(0, dtype=xp.int64)
-    # the collective: its time includes the wait for the slowest rank
-    with sp.region("mpiparticles.migrate.exchange", tags=PROFILE_TAGS):
-        arrived, arrived_ids = mpa.migrate(
-            destinations, packed, leaving_ids, comm=decomposition.comm
-        )
-    _place_arrivals(store, leaving, arrived, arrived_ids)
-    return count, int(arrived_ids.shape[0])
+    return _migrate((store,), decomposition)[0]
+
+
+@sp.profile("mpiparticles.migrate", tags=PROFILE_TAGS)
+def migrate_all(
+    stores: Sequence[ParticleStore], decomposition: Decomposition
+) -> list[tuple[int, int]]:
+    """Migrate the markers of several stores in one exchange (see :func:`migrate`).
+
+    For the species of a model: one collective for all of them instead of one
+    per store, so the ranks wait for the slowest one once. The stores need the
+    same ``ndim`` and dtype; their ``nvel`` may differ (the rows are padded to
+    the largest, and a column says which store a row belongs to). Every rank
+    passes its stores in the same order.
+
+    Parameters
+    ----------
+    stores : sequence of ParticleStore
+        This rank's stores, the same number and order on every rank.
+    decomposition : Decomposition
+        Which rank owns which position, the same for every store.
+
+    Returns
+    -------
+    list of tuple of int
+        Per store, the number of markers sent away and received by this rank.
+    """
+    return _migrate(tuple(stores), decomposition)
 
 
 @sp.profile("mpiparticles.keep_owned", tags=PROFILE_TAGS)
-def keep_owned(store: ParticleStore, decomposition: Decomposition) -> int:
-    """Drop the markers this rank does not own (not collective).
+def keep_owned(
+    store: ParticleStore, decomposition: Decomposition, start: int = 0
+) -> int:
+    """Drop the markers from row ``start`` on that this rank does not own (not collective).
 
-    For markers every rank loaded from the same global description: each rank
-    keeps its share. Removes the foreign markers and, when there were any, the
-    dead rows too (a compaction). Returns the number dropped.
+    For markers every rank loaded or injected from the same global description:
+    each rank keeps its share. ``start`` is the first row of those markers (the
+    length before they were appended), so the markers stored before are not
+    tested again. Removes the foreign markers and, when there were any, the dead
+    rows from ``start`` on too (a compaction of those rows). Returns the number
+    dropped.
     """
-    leaving = _leavers(store, decomposition)
+    leaving = _leavers(store, decomposition, start)
     count = int(leaving.size)
     if count:
         mask = xp.zeros(store.length, dtype=bool)
         mask[leaving] = True
         store.deactivate(mask)
-        store.compact()
+        store.compact(start)
     return count
