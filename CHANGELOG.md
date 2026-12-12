@@ -10,6 +10,8 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   in one exchange, so the ranks wait for the slowest one once per step instead of once per
   store. Stores with fewer velocity components are padded; `migrate` is `migrate_all` of one
   store.
+- `keep_owned(store, decomposition, start)` and `ParticleStore.compact(start)`: only the rows
+  from `start` on, for the markers an injection appended (every rank alike).
 - The sort of a float32 `ParticleStore` gathers its float32 rows with the threaded
   `gather_row` kernel too (as int32 bits), instead of NumPy's single-threaded `take`;
   `gather_row` is generic over int32 and int64 rows (a Pyccel `TypeVar`).
