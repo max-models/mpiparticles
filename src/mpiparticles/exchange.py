@@ -68,70 +68,6 @@ def _place_arrivals(
         )
 
 
-@sp.profile("mpiparticles.migrate", tags=PROFILE_TAGS)
-def migrate(store: ParticleStore, decomposition: Decomposition) -> tuple[int, int]:
-    """Send the markers that left this rank's subdomain to their owners.
-
-    Collective: every rank of ``decomposition.comm`` must call it, also a rank
-    with nothing to send (it still takes part in the exchange). Only the leavers
-    travel: the cheap ``owned_mask`` test finds them, ``owners`` is evaluated
-    for them alone, and they are sent with :func:`mpiarray.migrate` as two
-    arrays, one float matrix with a row ``(position, velocity, weight)`` per
-    marker and the ids as a separate int64 array, so ids are never cast to float
-    and stay exact above ``2**53``. The arrivals, with their ids kept, take the
-    rows of the leavers; arrivals beyond that are appended, and leaver rows
-    left without an arrival are marked dead (the next
-    :meth:`~ParticleStore.compact` drops them). So a steady exchange adds no
-    dead rows, the markers that stayed keep their rows, and the cost goes with
-    the number of markers that move, not with the store; a row number taken
-    before the call may hold another marker after it.
-
-    With one rank (a serial run) nothing is exchanged and no MPI call is made.
-    Several stores (the species of a model) go in one exchange with
-    :func:`migrate_all`.
-
-    Parameters
-    ----------
-    store : ParticleStore
-        This rank's markers.
-    decomposition : Decomposition
-        Which rank owns which position.
-
-    Returns
-    -------
-    tuple of int
-        The number of markers sent away and received by this rank.
-    """
-    return _migrate((store,), decomposition)[0]
-
-
-@sp.profile("mpiparticles.migrate", tags=PROFILE_TAGS)
-def migrate_all(
-    stores: Sequence[ParticleStore], decomposition: Decomposition
-) -> list[tuple[int, int]]:
-    """Migrate the markers of several stores in one exchange (see :func:`migrate`).
-
-    For the species of a model: one collective for all of them instead of one
-    per store, so the ranks wait for the slowest one once. The stores need the
-    same ``ndim`` and dtype; their ``nvel`` may differ (the rows are padded to
-    the largest, and a column says which store a row belongs to). Every rank
-    passes its stores in the same order.
-
-    Parameters
-    ----------
-    stores : sequence of ParticleStore
-        This rank's stores, the same number and order on every rank.
-    decomposition : Decomposition
-        Which rank owns which position, the same for every store.
-
-    Returns
-    -------
-    list of tuple of int
-        Per store, the number of markers sent away and received by this rank.
-    """
-    return _migrate(tuple(stores), decomposition)
-
-
 def _pack(store: ParticleStore, leaving: Array, nvel: int, tag: float | None) -> Array:
     """Return the rows ``(position, velocity padded to nvel, weight[, tag])`` of ``leaving``."""
     columns = [store.positions[:, leaving], store.velocities[:, leaving]]
@@ -202,6 +138,70 @@ def _migrate(
         _place_arrivals(store, leaving, _unpack(store, rows, nvel), row_ids)
         counts.append((int(leaving.size), int(row_ids.shape[0])))
     return counts
+
+
+@sp.profile("mpiparticles.migrate", tags=PROFILE_TAGS)
+def migrate(store: ParticleStore, decomposition: Decomposition) -> tuple[int, int]:
+    """Send the markers that left this rank's subdomain to their owners.
+
+    Collective: every rank of ``decomposition.comm`` must call it, also a rank
+    with nothing to send (it still takes part in the exchange). Only the leavers
+    travel: the cheap ``owned_mask`` test finds them, ``owners`` is evaluated
+    for them alone, and they are sent with :func:`mpiarray.migrate` as two
+    arrays, one float matrix with a row ``(position, velocity, weight)`` per
+    marker and the ids as a separate int64 array, so ids are never cast to float
+    and stay exact above ``2**53``. The arrivals, with their ids kept, take the
+    rows of the leavers; arrivals beyond that are appended, and leaver rows
+    left without an arrival are marked dead (the next
+    :meth:`~ParticleStore.compact` drops them). So a steady exchange adds no
+    dead rows, the markers that stayed keep their rows, and the cost goes with
+    the number of markers that move, not with the store; a row number taken
+    before the call may hold another marker after it.
+
+    With one rank (a serial run) nothing is exchanged and no MPI call is made.
+    Several stores (the species of a model) go in one exchange with
+    :func:`migrate_all`.
+
+    Parameters
+    ----------
+    store : ParticleStore
+        This rank's markers.
+    decomposition : Decomposition
+        Which rank owns which position.
+
+    Returns
+    -------
+    tuple of int
+        The number of markers sent away and received by this rank.
+    """
+    return _migrate((store,), decomposition)[0]
+
+
+@sp.profile("mpiparticles.migrate", tags=PROFILE_TAGS)
+def migrate_all(
+    stores: Sequence[ParticleStore], decomposition: Decomposition
+) -> list[tuple[int, int]]:
+    """Migrate the markers of several stores in one exchange (see :func:`migrate`).
+
+    For the species of a model: one collective for all of them instead of one
+    per store, so the ranks wait for the slowest one once. The stores need the
+    same ``ndim`` and dtype; their ``nvel`` may differ (the rows are padded to
+    the largest, and a column says which store a row belongs to). Every rank
+    passes its stores in the same order.
+
+    Parameters
+    ----------
+    stores : sequence of ParticleStore
+        This rank's stores, the same number and order on every rank.
+    decomposition : Decomposition
+        Which rank owns which position, the same for every store.
+
+    Returns
+    -------
+    list of tuple of int
+        Per store, the number of markers sent away and received by this rank.
+    """
+    return _migrate(tuple(stores), decomposition)
 
 
 @sp.profile("mpiparticles.keep_owned", tags=PROFILE_TAGS)
