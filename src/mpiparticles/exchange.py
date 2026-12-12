@@ -15,13 +15,16 @@ from mpiparticles.store import ParticleStore
 
 
 @sp.profile("mpiparticles.migrate.leavers", tags=PROFILE_TAGS)
-def _leavers(store: ParticleStore, decomposition: Decomposition) -> Array:
-    """Return the indices of the alive markers this rank does not own."""
+def _leavers(
+    store: ParticleStore, decomposition: Decomposition, start: int = 0
+) -> Array:
+    """Return the indices of the alive markers from row ``start`` on this rank does not own."""
     end = store.length
-    if end == 0:
+    if end <= start:
         return xp.zeros(0, dtype=xp.int64)
-    owned = decomposition.owned_mask(store.positions[:, :end])
-    return xp.nonzero(store.alive[:end] & ~owned)[0]
+    owned = decomposition.owned_mask(store.positions[:, start:end])
+    leaving = xp.nonzero(store.alive[start:end] & ~owned)[0]
+    return leaving + start if start else leaving
 
 
 @sp.profile("mpiparticles.migrate.place", tags=PROFILE_TAGS)
@@ -202,18 +205,23 @@ def _migrate(
 
 
 @sp.profile("mpiparticles.keep_owned", tags=PROFILE_TAGS)
-def keep_owned(store: ParticleStore, decomposition: Decomposition) -> int:
-    """Drop the markers this rank does not own (not collective).
+def keep_owned(
+    store: ParticleStore, decomposition: Decomposition, start: int = 0
+) -> int:
+    """Drop the markers from row ``start`` on that this rank does not own (not collective).
 
-    For markers every rank loaded from the same global description: each rank
-    keeps its share. Removes the foreign markers and, when there were any, the
-    dead rows too (a compaction). Returns the number dropped.
+    For markers every rank loaded or injected from the same global description:
+    each rank keeps its share. ``start`` is the first row of those markers (the
+    length before they were appended), so the markers stored before are not
+    tested again. Removes the foreign markers and, when there were any, the dead
+    rows from ``start`` on too (a compaction of those rows). Returns the number
+    dropped.
     """
-    leaving = _leavers(store, decomposition)
+    leaving = _leavers(store, decomposition, start)
     count = int(leaving.size)
     if count:
         mask = xp.zeros(store.length, dtype=bool)
         mask[leaving] = True
         store.deactivate(mask)
-        store.compact()
+        store.compact(start)
     return count

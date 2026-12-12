@@ -419,25 +419,31 @@ class ParticleStore:
         self._clear_rows(0, self._length)
         self._length = 0
 
-    def _keep_first(self, count: int) -> None:
-        """Keep the first ``count`` columns, all alive, and clear the rest."""
-        self._alive[:count] = True
+    def _keep_first(self, count: int, start: int = 0) -> None:
+        """Keep the first ``count`` columns, those from ``start`` on alive, and clear the rest."""
+        self._alive[start:count] = True
         self._clear_rows(count, self._length)
         self._length = count
 
     @sp.profile("mpiparticles.compact", tags=PROFILE_TAGS)
-    def compact(self) -> None:
-        """Move the alive markers to the front, in order, and drop the dead ones."""
+    def compact(self, start: int = 0) -> None:
+        """Move the alive markers to the front, in order, and drop the dead ones.
+
+        With ``start``, only the rows from ``start`` on: their alive markers move
+        to ``start``, and the rows before it stay as they are (dead ones included).
+        """
         end = self._length
+        if end <= start:
+            return
         count = xp.algorithms.compact_by_mask(
-            self._alive[:end],
-            self._positions[:, :end],
-            self._velocities[:, :end],
-            self._weights[:end],
-            self._ids[:end],
+            self._alive[start:end],
+            self._positions[:, start:end],
+            self._velocities[:, start:end],
+            self._weights[start:end],
+            self._ids[start:end],
             axis=-1,
         )
-        self._keep_first(count)
+        self._keep_first(start + count, start)
 
     def compact_if_needed(self, max_dead_fraction: float = 0.25) -> bool:
         """Compact once the dead markers exceed a fraction of ``length``.

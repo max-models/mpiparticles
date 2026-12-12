@@ -49,6 +49,23 @@ def test_keep_owned_drops_foreign_markers():
     assert keep_owned(store, deco) == 0
 
 
+def test_keep_owned_from_a_row_tests_only_the_rows_from_there():
+    store = filled_store(10, ndim=1, nvel=1)  # positions 0..9
+    store.alive[1] = False  # a dead row before start stays
+    deco = BoxDecomposition(FakeComm(0, 2), [0.0], [10.0], [2])
+    assert keep_owned(store, deco, start=3) == 5
+    assert store.length == 5
+    assert np.asarray(xp.to_numpy(store.positions[0, :5])).tolist() == [0, 1, 2, 3, 4]
+    assert np.asarray(xp.to_numpy(store.alive[:5])).tolist() == [
+        True,
+        False,
+        True,
+        True,
+        True,
+    ]
+    assert keep_owned(store, deco, start=5) == 0
+
+
 def test_the_empty_store_is_fine():
     store = mpiparticles.ParticleStore(2, 2)
     deco = BoxDecomposition(FakeComm(0, 2), [0, 0], [1, 1], [2, 1])
