@@ -92,19 +92,19 @@ With [uv](https://docs.astral.sh/uv/):
 make install    # uv sync --extra dev, plus the pre-commit hooks
 ```
 
-Or create and activate a Python environment (3.10 or newer) and install
-with pip:
+Or install the package and its requirements (Python 3.10 or newer) with
+uv:
 
 ``` bash
-pip install -e .          # serial
-pip install -e ".[mpi]"   # with mpi4py, for mpiexec runs
+uv sync          # serial
+uv sync --extra mpi   # with mpi4py, for mpiexec runs
 ```
 
 The `test`, `docs` and `dev` extras install the test runner, the
 documentation tooling and the linters:
 
 ``` bash
-pip install -e ".[dev]"
+uv sync --extra dev
 ```
 
 ## Development
