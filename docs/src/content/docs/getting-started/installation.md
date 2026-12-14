@@ -1,20 +1,12 @@
 ---
 title: Installation
-description: Create a Python environment and install mpiparticles.
+description: Install mpiparticles with uv.
 ---
 
-mpiparticles needs Python 3.10 or newer. Create and activate an environment:
+mpiparticles needs Python 3.10 or newer. Install the package and its requirements (`numpy`, `cunumpy`, `maybempi` and `mpiarray`) with uv:
 
 ```bash
-python -m venv env
-source env/bin/activate
-pip install --upgrade pip
-```
-
-Install the package and its requirements (`numpy`, `cunumpy`, `maybempi` and `mpiarray`) with pip:
-
-```bash
-pip install -e .
+uv sync
 ```
 
 Without an MPI launcher, mpiparticles runs on one rank with [maybempi](https://github.com/max-models/maybempi)'s
@@ -22,7 +14,7 @@ stand-in for `mpi4py`, and makes no MPI call. For several ranks install an MPI l
 start the program with `mpiexec`:
 
 ```bash
-pip install -e ".[mpi]"
+uv sync --extra mpi
 mpiexec -n 4 python my_program.py
 ```
 
@@ -36,7 +28,7 @@ mpiexec -n 4 python my_program.py
 | `dev`  | formatters and linters, plus the `mpi`, `test` and `docs` extras |
 
 ```bash
-pip install -e ".[dev]"
+uv sync --extra dev
 ```
 
 The tests that start `mpiexec -n 2` and `-n 4` jobs are skipped when `mpiexec` or `mpi4py` is missing.
