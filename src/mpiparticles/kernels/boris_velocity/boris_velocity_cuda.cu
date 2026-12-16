@@ -3,22 +3,26 @@
 //
 // The Boris velocity update: velocities, e_field and b_field (3, N), the fields at the
 // markers at the middle of the step; charge_over_mass and dt (N,), one per marker.
+//
+// Templated on the element type Real of the arrays (float or double), the instance chosen
+// by the array dtypes at the call; the arithmetic is in Real, so a float32 store has no
+// double operation (boris.cuh's float overloads).
 
 #include "cunumpy/array_view.cuh"
 #include "mpiparticles/kernels/boris.cuh"
 
-extern "C" __global__
-void boris_velocity(
-    Array2D<double> velocities,
-    Array2D<double> e_field,
-    Array2D<double> b_field,
-    Array1D<double> charge_over_mass,
-    Array1D<double> dt
+template <typename Real>
+__global__ void boris_velocity(
+    Array2D<Real> velocities,
+    Array2D<Real> e_field,
+    Array2D<Real> b_field,
+    Array1D<Real> charge_over_mass,
+    Array1D<Real> dt
 ) {
     const long long marker = blockDim.x * (long long)blockIdx.x + threadIdx.x;
     if (marker >= velocities.shape[1]) return;
-    const double half = 0.5 * charge_over_mass(marker) * dt(marker);
-    double vx = velocities(0, marker), vy = velocities(1, marker), vz = velocities(2, marker);
+    const Real half = Real(0.5) * charge_over_mass(marker) * dt(marker);
+    Real vx = velocities(0, marker), vy = velocities(1, marker), vz = velocities(2, marker);
     mpiparticles_boris(vx, vy, vz,
                        half * e_field(0, marker), half * e_field(1, marker),
                        half * e_field(2, marker),

@@ -6,6 +6,11 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- The Boris kernels (`boris_velocity`, `relativistic_boris_velocity`, `push_boris`,
+  `push_relativistic_boris`) take float32 markers: Pyccel `TypeVar` versions, and CUDA
+  templates whose float instance has no double arithmetic (float overloads of the device
+  functions in `boris.cuh`). `boris_velocity` and `boris_push` push a float32 array or store
+  in place, without a float64 copy.
 - `migrate_all(stores, decomposition)`: the markers of several stores (the species of a model)
   in one exchange, so the ranks wait for the slowest one once per step instead of once per
   store. Stores with fewer velocity components are padded; `migrate` is `migrate_all` of one
