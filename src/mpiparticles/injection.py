@@ -976,6 +976,10 @@ class UniformVolumeSource(_CountedSource):
     sampling : ImportanceSampling, optional
         Importance sampling: markers are drawn from its sampling distribution and
         carry ``f / s`` in their weight.
+    shape : {"box", "disc"}
+        ``"disc"`` creates the markers uniformly in the disc inscribed in a square
+        2-D box (centre the box's centre, radius half its width); ``rate`` is still
+        the total. Not combined with importance sampling.
     """
 
     #: Axisymmetric (x, r) source: ``rate`` is the total rate [1/s] in the annulus.
@@ -987,10 +991,27 @@ class UniformVolumeSource(_CountedSource):
         rate: float,
         rng: Any = None,
         sampling: ImportanceSampling | None = None,
+        shape: str = "box",
     ) -> None:
         """Initialize the volume source."""
         if rate < 0.0:
             raise ValueError("rate must be >= 0")
+        if shape not in ("box", "disc"):
+            raise ValueError("shape must be 'box' or 'disc'")
+        if shape == "disc":
+            widths = [
+                hi - lo
+                for lo, hi in zip(
+                    bounding_box.lower_bound, bounding_box.upper_bound, strict=True
+                )
+            ]
+            if bounding_box.ndim != 2 or abs(widths[0] - widths[1]) > 1e-12 * max(
+                widths
+            ):
+                raise ValueError("a disc source needs a square 2-D box")
+            if sampling is not None:
+                raise ValueError("a disc source does not take importance sampling")
+        self._shape = shape
         self._bounding_box = bounding_box
         self._sampling = sampling
         self._mean_bias: float | None = None
@@ -998,10 +1019,21 @@ class UniformVolumeSource(_CountedSource):
         self._rng = as_generator(rng)
 
     def _draw_positions(self, num: int) -> Array:
-        """Uniform positions ``(ndim, num)`` in the creation box."""
+        """Uniform positions ``(ndim, num)`` in the creation box (or its disc)."""
         ndim = self._bounding_box.ndim
         lower, upper = _device_bounds(self)
+        if self._shape == "disc":
+            draws = self._rng.random(size=(2, num))
+            radius = 0.5 * (upper[0] - lower[0]) * xp.sqrt(draws[0])
+            angle = 2.0 * np.pi * draws[1]
+            centre = 0.5 * (lower + upper)
+            return centre + xp.stack((radius * xp.cos(angle), radius * xp.sin(angle)))
         return lower + (upper - lower) * self._rng.random(size=(ndim, num))
+
+    @property
+    def shape(self) -> str:
+        """Return the creation shape, ``"box"`` or ``"disc"``."""
+        return self._shape
 
     @property
     def bounding_box(self) -> BoundingBox:
