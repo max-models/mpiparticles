@@ -386,6 +386,31 @@ def test_volume_rate_is_exact_on_average_and_markers_lie_in_the_box() -> None:
     assert source.bounding_box is box and source.sampling is None
 
 
+def test_disc_volume_source_fills_the_inscribed_disc_uniformly() -> None:
+    species = Species(ndim=2, nvel=2, weight=1.0)
+    box = BoundingBox(lower_bound=(-0.5, 1.0), upper_bound=(0.5, 2.0))
+    source = UniformVolumeSource(bounding_box=box, rate=4.0e4, rng=5, shape="disc")
+    species.inject(source, 1.0)
+    x, y = species.positions[0], species.positions[1] - 1.5
+    radius = np.hypot(x, y)
+    assert source.shape == "disc" and radius.max() <= 0.5
+    # uniform in area: half of the markers inside r = 0.5 / sqrt(2); centred on the box
+    assert abs(np.mean(radius < 0.5 / np.sqrt(2.0)) - 0.5) < 0.01
+    assert abs(x.mean()) < 0.01 and abs(y.mean()) < 0.01
+
+
+def test_disc_volume_source_needs_a_square_2d_box() -> None:
+    for box in (
+        BoundingBox(lower_bound=(0.0, 0.0), upper_bound=(1.0, 2.0)),
+        BoundingBox(lower_bound=(0.0,), upper_bound=(1.0,)),
+    ):
+        with pytest.raises(ValueError, match="square 2-D"):
+            UniformVolumeSource(bounding_box=box, rate=1.0, shape="disc")
+    square = BoundingBox(lower_bound=(0.0, 0.0), upper_bound=(1.0, 1.0))
+    with pytest.raises(ValueError, match="shape must be"):
+        UniformVolumeSource(bounding_box=square, rate=1.0, shape="star")
+
+
 def test_volume_velocities_are_maxwellian_and_the_rate_can_change() -> None:
     species = Species(ndim=2, nvel=2)
     box = BoundingBox(lower_bound=(0.0, 0.0), upper_bound=(1.0, 1.0))
