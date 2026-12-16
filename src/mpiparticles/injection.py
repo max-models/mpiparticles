@@ -1001,7 +1001,9 @@ class UniformVolumeSource(_CountedSource):
         if shape == "disc":
             widths = [
                 hi - lo
-                for lo, hi in zip(bounding_box.lower_bound, bounding_box.upper_bound)
+                for lo, hi in zip(
+                    bounding_box.lower_bound, bounding_box.upper_bound, strict=True
+                )
             ]
             if bounding_box.ndim != 2 or abs(widths[0] - widths[1]) > 1e-12 * max(
                 widths
