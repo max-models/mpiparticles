@@ -47,6 +47,11 @@ def _push_case(rng, ndim):
     return [rng.uniform(-1, 1, (ndim, N)) + 1000.0, v, e, b, -1.7, 0.3]
 
 
+def _instance(name, args):
+    """The CUDA kernel's instance for the dtypes of ``args`` (the kernels are templates)."""
+    return KERNELS[name].cuda_kernel.kernel_for(*args)
+
+
 def _copies(args):
     return [a.copy() if isinstance(a, np.ndarray) else a for a in args]
 
@@ -69,7 +74,7 @@ def test_the_cuda_velocity_kernel_agrees():
     expected = _copies(args)
     KERNELS["boris_velocity"].host_kernel.kernel.python(*expected)
     result = _copies(args)
-    emulate_cuda_kernel(KERNELS["boris_velocity"].cuda_kernel, *result, n_threads=N)
+    emulate_cuda_kernel(_instance("boris_velocity", result), *result, n_threads=N)
     np.testing.assert_allclose(result[0], expected[0], rtol=1e-13, atol=1e-13)
 
 
@@ -80,7 +85,7 @@ def test_the_cuda_push_kernel_agrees(ndim):
     expected = _copies(args)
     KERNELS["push_boris"].host_kernel.kernel.python(*expected)
     result = _copies(args)
-    emulate_cuda_kernel(KERNELS["push_boris"].cuda_kernel, *result, n_threads=N)
+    emulate_cuda_kernel(_instance("push_boris", result), *result, n_threads=N)
     for i in (0, 1):
         np.testing.assert_allclose(result[i], expected[i], rtol=1e-13, atol=1e-13)
 
@@ -273,7 +278,7 @@ def test_the_cuda_relativistic_velocity_kernel_agrees():
     KERNELS["relativistic_boris_velocity"].host_kernel.kernel.python(*expected)
     result = _copies(args)
     emulate_cuda_kernel(
-        KERNELS["relativistic_boris_velocity"].cuda_kernel, *result, n_threads=N
+        _instance("relativistic_boris_velocity", result), *result, n_threads=N
     )
     np.testing.assert_allclose(result[0], expected[0], rtol=1e-13, atol=1e-13)
 
@@ -286,7 +291,7 @@ def test_the_cuda_relativistic_push_kernel_agrees(ndim):
     KERNELS["push_relativistic_boris"].host_kernel.kernel.python(*expected)
     result = _copies(args)
     emulate_cuda_kernel(
-        KERNELS["push_relativistic_boris"].cuda_kernel, *result, n_threads=N
+        _instance("push_relativistic_boris", result), *result, n_threads=N
     )
     for i in (0, 1):
         np.testing.assert_allclose(result[i], expected[i], rtol=1e-13, atol=1e-13)
@@ -558,3 +563,97 @@ def test_killed_rows_are_the_sorted_alive_to_dead_rows(
     host.get(implementation)(before, after, starts, rows)
     np.testing.assert_array_equal(rows[: starts[-1]], expected)
     assert (rows[starts[-1] :] == -7).all()
+
+
+# float32 markers: every Boris kernel takes float32 arrays (one compiled version each, and
+# a float CUDA instance with no double arithmetic) and agrees with float64 to float32 rounding
+_BORIS_CASES = {
+    "boris_velocity": lambda rng: _velocity_case(rng),
+    "relativistic_boris_velocity": lambda rng: _velocity_case(rng) + [3.0],
+    "push_boris": lambda rng: _push_case(rng, 3),
+    "push_relativistic_boris": lambda rng: _push_case(rng, 3) + [3.0],
+}
+
+
+def _as_float32(args):
+    return [
+        a.astype(np.float32) if isinstance(a, np.ndarray) else a for a in _copies(args)
+    ]
+
+
+def _assert_float32_close(got, expected):
+    for g, e in zip(got, expected, strict=True):
+        if isinstance(e, np.ndarray):
+            assert g.dtype == np.float32
+            np.testing.assert_allclose(g, e, rtol=2e-5, atol=2e-5 * np.abs(e).max())
+
+
+@pytest.mark.parametrize("name", sorted(_BORIS_CASES))
+@pytest.mark.parametrize("implementation", ["pyccel", "numpy"])
+def test_the_host_boris_kernels_take_float32(name, implementation):
+    host = KERNELS[name].host_kernel.kernel
+    if not host.available(implementation):
+        pytest.skip(f"no {implementation} version: {host.errors.get(implementation)}")
+    args = _BORIS_CASES[name](np.random.default_rng(11))
+    expected = _copies(args)
+    host.get(implementation)(*expected)
+    single = _as_float32(args)
+    host.get(implementation)(*single)
+    _assert_float32_close(single, expected)
+
+
+@EMULATOR
+@pytest.mark.parametrize("name", sorted(_BORIS_CASES))
+def test_the_cuda_boris_kernels_have_a_float32_instance(name):
+    args = _BORIS_CASES[name](np.random.default_rng(12))
+    expected = _copies(args)
+    KERNELS[name].host_kernel.kernel.python(*expected)
+    single = _as_float32(args)
+    emulate_cuda_kernel(_instance(name, single), *single, n_threads=N)
+    _assert_float32_close(single, expected)
+
+
+@EMULATOR
+def test_the_float_boris_block_is_the_double_one_rounded():
+    # boris.cuh's float overloads: the same arithmetic as the double ones, in float
+    import cunumpy as xp
+
+    source = """
+#include "cunumpy/array_view.cuh"
+#include "mpiparticles/kernels/boris.cuh"
+extern "C" __global__ void run(Array2D<float> v, Array2D<float> k, Array2D<float> t,
+                               Array2D<float> out, Array2D<float> relativistic) {
+    const long long i = blockDim.x * (long long)blockIdx.x + threadIdx.x;
+    if (i >= v.shape[1]) return;
+    float a = v(0, i), b = v(1, i), c = v(2, i);
+    mpiparticles_boris(a, b, c, k(0, i), k(1, i), k(2, i), t(0, i), t(1, i), t(2, i));
+    out(0, i) = a;
+    out(1, i) = b;
+    out(2, i) = c;
+    a = v(0, i), b = v(1, i), c = v(2, i);
+    mpiparticles_relativistic_boris(a, b, c, k(0, i), k(1, i), k(2, i), t(0, i), t(1, i),
+                                    t(2, i), 0.25f);
+    relativistic(0, i) = a;
+    relativistic(1, i) = b;
+    relativistic(2, i) = c;
+}"""
+    rng = np.random.default_rng(13)
+    v, k, t = (rng.normal(size=(3, N)).astype(np.float32) for _ in range(3))
+    roots = [str(p) for p in xp.kernels.source_roots("mpiparticles", "cunumpy")]
+    out = np.zeros((3, N), dtype=np.float32)
+    relativistic = np.zeros((3, N), dtype=np.float32)
+    emulate_cuda_kernel(
+        xp.kernels.CudaKernel(source, "run", include_dirs=roots),
+        v,
+        k,
+        t,
+        out,
+        relativistic,
+        n_threads=N,
+    )
+    wide = [a.astype(np.float64) for a in (v, k, t)]
+    np.testing.assert_allclose(out, _pyccel_boris(*wide), rtol=1e-5, atol=1e-5)
+    from mpiparticles.kernels.boris import relativistic_boris_update
+
+    expected = relativistic_boris_update(*wide, 0.25)
+    np.testing.assert_allclose(relativistic, expected, rtol=1e-5, atol=1e-5)

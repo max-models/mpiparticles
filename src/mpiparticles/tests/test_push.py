@@ -209,9 +209,9 @@ def test_wrong_per_marker_arguments():
         boris_push(store, [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 0.1, np.ones((2, 1)))
     with pytest.raises(ValueError, match=r"\(3, N\) array"):
         boris_velocity(np.zeros((2, 4)), [0, 0, 0], [0, 0, 1], 0.1, 1.0)
-    with pytest.raises(ValueError, match="float64"):
+    with pytest.raises(ValueError, match="float32 or float64"):
         boris_velocity(
-            np.zeros((3, 4), dtype=np.float32), [0, 0, 0], [0, 0, 1], 0.1, 1.0
+            np.zeros((3, 4), dtype=np.float16), [0, 0, 0], [0, 0, 1], 0.1, 1.0
         )
 
 
@@ -224,3 +224,25 @@ def test_column_arrays_with_transposed_strides():
     velocities = np.array([[1.0, 0.0, 0.0]]).T
     boris_velocity(velocities, field, field, 0.1, np.array([1.0]))
     np.testing.assert_allclose(velocities[:, 0], store.velocities[:, 0])
+
+
+def test_float32_velocities_are_pushed_in_place_in_float32():
+    rng = np.random.default_rng(5)
+    v = rng.normal(size=(3, 40))
+    e, b = rng.normal(size=(3, 40)), rng.normal(size=(3,))
+    qm = rng.uniform(0.5, 1.5, 40)
+    expected = v.copy()
+    boris_velocity(expected, e, b, 0.2, qm)
+    single = v.astype(np.float32)
+    boris_velocity(single, e, b, 0.2, qm)
+    assert single.dtype == np.float32
+    np.testing.assert_allclose(single, expected, rtol=1e-5, atol=1e-5)
+    store = store_with(np.zeros((3, 40)), v)
+    single_store = ParticleStore(ndim=3, nvel=3, dtype=np.float32)
+    single_store.add(np.zeros((3, 40)), v)
+    boris_push(store, e, b, 0.2, qm)
+    boris_push(single_store, e, b, 0.2, qm)
+    assert single_store.positions.dtype == np.float32
+    np.testing.assert_allclose(
+        single_store.positions[:, :40], store.positions[:, :40], rtol=1e-5, atol=1e-5
+    )

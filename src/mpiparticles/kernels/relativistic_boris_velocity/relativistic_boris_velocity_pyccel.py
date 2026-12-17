@@ -6,15 +6,20 @@ same arguments. Loaded by `mpiparticles.kernels`; this file is compiled with Pyc
 the block it imports (``boris_pyccel.py``, inlined).
 """
 
+from typing import TypeVar
+
 from mpiparticles.kernels.boris_pyccel import relativistic_boris_update
+
+# The markers' element type: float32 or float64, one compiled version each.
+S = TypeVar("S", "float32", "float64")
 
 
 def relativistic_boris_velocity(
-    proper_velocities: "float[:,:]",
-    e_field: "float[:,:]",
-    b_field: "float[:,:]",
-    charge_over_mass: "float[:]",
-    dt: "float[:]",
+    proper_velocities: "S[:,:]",  # noqa: F821
+    e_field: "S[:,:]",  # noqa: F821
+    b_field: "S[:,:]",  # noqa: F821
+    charge_over_mass: "S[:]",  # noqa: F821
+    dt: "S[:]",  # noqa: F821
     speed_of_light: float,
 ) -> None:
     """Advance the proper velocities by one relativistic Boris step, in place.

@@ -122,8 +122,10 @@ def boris_velocity(
     Parameters
     ----------
     velocities : array
-        The velocities, a float64 ``(3, N)`` array (NumPy or CuPy); changed in place. The
-        proper velocities ``u = gamma v`` with ``relativistic``.
+        The velocities, a float32 or float64 ``(3, N)`` array (NumPy or CuPy); changed in
+        place. The proper velocities ``u = gamma v`` with ``relativistic``. The fields,
+        ``dt`` and ``charge_over_mass`` are cast to its dtype, and a float32 array is pushed
+        by the float32 kernels (in float arithmetic on a GPU).
     e_field : array
         The electric field at the markers at the middle of the step, ``(3, N)``, or
         ``(3,)`` for the same field at every marker [V/m].
@@ -141,7 +143,7 @@ def boris_velocity(
     Raises
     ------
     ValueError
-        If ``velocities`` is not a float64 ``(3, N)`` array, or a field, ``dt``
+        If ``velocities`` is not a float32 or float64 ``(3, N)`` array, or a field, ``dt``
         or ``charge_over_mass`` has the wrong shape.
 
     Examples
@@ -154,8 +156,10 @@ def boris_velocity(
     shape = getattr(velocities, "shape", None)
     if shape is None or len(shape) != 2 or shape[0] != 3:
         raise ValueError(f"velocities must be a (3, N) array, not {shape}")
-    if velocities.dtype != np.float64:
-        raise ValueError(f"velocities must be float64, not {velocities.dtype}")
+    if velocities.dtype not in (np.float32, np.float64):
+        raise ValueError(
+            f"velocities must be float32 or float64, not {velocities.dtype}"
+        )
     length = shape[1]
     if length == 0:
         return

@@ -6,14 +6,19 @@ this file is the CUDA version (GPU), with the same arguments. Loaded by
 (``boris_pyccel.py``, inlined).
 """
 
+from typing import TypeVar
+
 from mpiparticles.kernels.boris_pyccel import boris_update
+
+# The markers' element type: float32 or float64, one compiled version each.
+S = TypeVar("S", "float32", "float64")
 
 
 def push_boris(
-    positions: "float[:,:]",
-    velocities: "float[:,:]",
-    e_field: "float[:,:]",
-    b_field: "float[:,:]",
+    positions: "S[:,:]",  # noqa: F821
+    velocities: "S[:,:]",  # noqa: F821
+    e_field: "S[:,:]",  # noqa: F821
+    b_field: "S[:,:]",  # noqa: F821
     charge_over_mass: float,
     dt: float,
 ) -> None:
