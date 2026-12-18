@@ -5,8 +5,8 @@ from __future__ import annotations
 import cunumpy as xp
 import numpy as np
 import pytest
-from scipy import constants
 from mpiarray.boundingbox import BoundingBox
+from scipy import constants
 from simgeometry.objects.aperture2d import Aperture2D
 from simgeometry.objects.circle import Circle
 from simgeometry.objects.polygon import Polygon

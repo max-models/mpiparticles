@@ -51,8 +51,8 @@ import cunumpy as xp
 import numpy as np
 from cunumpy.rng import random_streams
 from methodcard import method
-from scipy import constants
 from mpiarray.boundingbox import BoundingBox
+from scipy import constants
 from simgeometry.cylindrical import radial_weight_factors
 
 from mpiparticles._types import Array
