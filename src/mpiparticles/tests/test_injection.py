@@ -6,7 +6,7 @@ import cunumpy as xp
 import numpy as np
 import pytest
 from scipy import constants
-from simgeometry.boundingbox import BoundingBox
+from mpiarray.boundingbox import BoundingBox
 from simgeometry.objects.aperture2d import Aperture2D
 from simgeometry.objects.circle import Circle
 from simgeometry.objects.polygon import Polygon

@@ -32,7 +32,7 @@ Examples
 >>> import numpy as np
 >>> from mpiparticles import ParticleStore
 >>> from mpiparticles.injection import MarkerSpecies, UniformVolumeSource
->>> from simgeometry.boundingbox import BoundingBox
+>>> from mpiarray.boundingbox import BoundingBox
 >>> box = BoundingBox(lower_bound=(0.0,), upper_bound=(1.0,))
 >>> source = UniformVolumeSource(box, rate=1.0e3, rng=np.random.default_rng(0))
 >>> species = MarkerSpecies(charge=-1.6e-19, mass=9.1e-31, weight=10.0, ndim=1, nvel=3)
@@ -52,7 +52,7 @@ import numpy as np
 from cunumpy.rng import random_streams
 from methodcard import method
 from scipy import constants
-from simgeometry.boundingbox import BoundingBox
+from mpiarray.boundingbox import BoundingBox
 from simgeometry.cylindrical import radial_weight_factors
 
 from mpiparticles._types import Array
