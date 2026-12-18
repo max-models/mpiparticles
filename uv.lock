@@ -2517,13 +2517,15 @@ wheels = [
 [[package]]
 name = "mpiarray"
 version = "0.2.1"
-source = { git = "https://github.com/max-models/mpiarray?branch=devel#7d3490a566ebbc2489c5172d5cd09282fae87efe" }
+source = { git = "https://github.com/max-models/mpiarray?branch=devel#85f41ec355d6732d324b4500ac7f9dcc25d15507" }
 dependencies = [
     { name = "cunumpy" },
     { name = "maybempi" },
+    { name = "methodcard" },
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*'" },
     { name = "numpy", version = "2.5.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "scope-profiler" },
 ]
 
 [[package]]
@@ -4714,7 +4716,7 @@ wheels = [
 [[package]]
 name = "simgeometry"
 version = "0.2.1"
-source = { git = "https://github.com/max-models/simgeometry?branch=devel#055f934ed56e809c1707fd70cee6832be85553c9" }
+source = { git = "https://github.com/max-models/simgeometry?branch=devel#31105179b8328c66d603a22e720ab7e99386be47" }
 dependencies = [
     { name = "cunumpy" },
     { name = "maybempi" },
