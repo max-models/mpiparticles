@@ -37,16 +37,17 @@ from mpiparticles.sampling import quiet_start
 def invert_profile(
     unit: np.ndarray,
     perturbations: Sequence[DensityPerturbation],
-    tolerance: float = 1e-14,
-    max_iterations: int = 60,
+    tolerance: float = 1e-13,
+    max_iterations: int = 100,
 ) -> np.ndarray:
     """Map uniform points of ``[0, 1)`` onto a cosine-perturbed profile.
 
-    Solves ``F(s) = u`` by Newton's method, with the cumulative profile
+    Solves ``F(s) = u`` for the monotonically increasing cumulative profile
     ``F(s) = s + sum a / (2 pi m) (sin(2 pi m s + phi) - sin(phi))`` of the
-    density ``1 + sum a cos(2 pi m s + phi)``, which increases while
-    ``sum |a| < 1``. Uniform (or quiet) points give points of exactly that
-    density.
+    density ``1 + sum a cos(2 pi m s + phi)`` (positive while ``sum |a| < 1``).
+    Uniform (or quiet) points give points of exactly that density. A bracketed
+    Newton iteration falls back to bisection, so it also converges near the
+    ``sum |a| = 1`` limit where the derivative is small.
 
     Parameters
     ----------
@@ -55,9 +56,9 @@ def invert_profile(
     perturbations : sequence of DensityPerturbation
         The perturbations of one axis; their ``axis`` is not read.
     tolerance : float, optional
-        The largest Newton step at which the iteration stops.
+        The largest residual ``|F(s) - u|`` at which the iteration stops.
     max_iterations : int, optional
-        The most Newton steps.
+        The most bracketed Newton steps.
 
     Returns
     -------
@@ -67,19 +68,28 @@ def invert_profile(
     """
     if not perturbations:
         return unit
-    s = np.array(unit, dtype=float, copy=True)
+    values = np.asarray(unit, dtype=float)
+    shape = values.shape
+    target = values.ravel()
+    low = np.zeros_like(target)
+    high = np.ones_like(target)
+    s = np.clip(target.copy(), 0.0, 1.0)
     for _ in range(max_iterations):
-        value = s - unit
+        residual = s - target
         slope = np.ones_like(s)
         for p in perturbations:
             k = p.wavenumber_factor
-            value += p.amplitude / k * (np.sin(k * s + p.phase) - np.sin(p.phase))
+            residual += p.amplitude / k * (np.sin(k * s + p.phase) - np.sin(p.phase))
             slope += p.amplitude * np.cos(k * s + p.phase)
-        step = value / slope
-        s -= step
-        if float(np.max(np.abs(step), initial=0.0)) < tolerance:
+        below = residual < 0.0
+        low = np.where(below, s, low)
+        high = np.where(below, high, s)
+        if float(np.max(np.abs(residual), initial=0.0)) <= tolerance:
             break
-    return s
+        newton = s - residual / slope
+        outside = (newton <= low) | (newton >= high) | ~np.isfinite(newton)
+        s = np.where(outside, 0.5 * (low + high), newton)
+    return s.reshape(shape)
 
 
 @dataclass(frozen=True)
@@ -138,6 +148,7 @@ def sample_species(
     rng: RandomParams | int | np.random.Generator | None = None,
     decomposition: Decomposition | None = None,
     share: tuple[int, int] | None = None,
+    periodic: Sequence[bool] | None = None,
 ) -> MarkerLoad:
     """Sample the markers of ``species`` at the start of a run.
 
@@ -152,8 +163,9 @@ def sample_species(
     count : int, optional
         The number of markers of the whole load (on every rank together when
         ``decomposition`` or ``share`` is given). Default: from ``number_density``,
-        ``weight`` and the region volume, or from ``particles_per_cell`` and a
-        `UniformGrid`.
+        ``weight`` and the region volume; with ``particles_per_cell`` and a
+        `UniformGrid` also give ``periodic`` (the grid's `FieldBCs.periodic_axes`)
+        or give ``count``.
     nvel : int, optional
         Velocity components (1 to 3).
     region : LoadingRegion, optional
@@ -169,6 +181,9 @@ def sample_species(
     share : tuple of int, optional
         ``(rank, size)`` to split the whole load by count: this rank keeps
         ``rank::size`` of its markers.
+    periodic : sequence of bool, optional
+        The periodic axes of a `UniformGrid` when the count is derived from
+        ``particles_per_cell`` (``n`` cells on a periodic axis, ``n - 1`` bounded).
 
     Returns
     -------
@@ -197,11 +212,18 @@ def sample_species(
     upper_array = np.asarray(upper, dtype=float)
     length = upper_array - lower_array
     volume = _box_volume(lower, upper)
+    if volume <= 0.0:
+        raise ValueError("the loading region has zero volume")
     if count is None:
         if species.weight is not None and species.number_density > 0.0:
             count = round(species.number_density * volume / species.weight)
         elif species.particles_per_cell is not None and isinstance(domain, UniformGrid):
-            cells = math.prod(domain.num_cells())
+            if periodic is None:
+                raise ValueError(
+                    f"species {species.name!r}: give count (or the periodic flags of the "
+                    "UniformGrid to derive it from particles_per_cell)"
+                )
+            cells = math.prod(domain.num_cells(periodic))
             count = round(
                 species.particles_per_cell
                 * cells
@@ -237,7 +259,7 @@ def sample_species(
         )
     if loading.quiet:
         positions, normals = quiet_start(
-            count, lower_array, upper_array, nvel, loading.velocity_bases
+            count, lower, upper, nvel, loading.velocity_bases
         )
     else:
         positions = (

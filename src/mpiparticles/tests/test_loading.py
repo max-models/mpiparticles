@@ -150,10 +150,21 @@ def test_a_uniform_grid_and_particles_per_cell_set_the_count():
         ndim=2, lower_bound=[0.0, 0.0], upper_bound=[2.0, 1.0], num_gridpoints=[5, 3]
     )
     species = _species(particles_per_cell=10)
-    load = sample_species(species, grid, rng=4)
+    load = sample_species(species, grid, rng=4, periodic=(False, False))
     # (5 - 1) * (3 - 1) = 8 cells, 10 markers each
     assert load.positions.shape == (2, 80)
     np.testing.assert_allclose(load.weights, species.number_density * 2.0 / 80)
+    # a periodic axis has n cells; without the flags the count is not guessed
+    periodic = UniformGrid(
+        ndim=2, lower_bound=[0.0, 0.0], upper_bound=[2.0, 1.0], num_gridpoints=[5, 3]
+    )
+    periodic_load = sample_species(species, periodic, rng=4, periodic=(True, False))
+    assert periodic_load.positions.shape == (2, 100)  # 5 * (3 - 1) = 10 cells
+    np.testing.assert_allclose(
+        periodic_load.weights, species.number_density * 2.0 / 100
+    )
+    with pytest.raises(ValueError, match="give count"):
+        sample_species(species, grid, rng=4)
 
 
 def test_the_same_seed_gives_the_same_markers():
@@ -266,7 +277,7 @@ def test_edges_of_the_sampler():
         )
     line = Domain(ndim=1, lower_bound=0.0, upper_bound=1.0)
     point = LoadingRegion(lower_bound=0.0, upper_bound=0.0)
-    with pytest.raises(ValueError, match="non-zero length"):
+    with pytest.raises(ValueError, match="zero volume"):
         sample_species(
             _species(
                 loading=InitialLoading(perturbations=[DensityPerturbation(0.1, mode=1)])
@@ -315,3 +326,25 @@ def test_the_same_seed_gives_the_same_markers_on_one_and_four_ranks():
     assert one.split()[1:3] == ["1000", "1000"]
     assert four.split()[1:3] == ["1000", "1000"]
     assert one == four
+
+
+@pytest.mark.parametrize("amplitude", [0.9, 0.99])
+def test_a_strong_perturbation_stays_inside_the_region(amplitude: float):
+    species = _species(
+        loading=InitialLoading(
+            perturbations=(DensityPerturbation(amplitude, mode=1, phase=0.7),)
+        )
+    )
+    load = sample_species(species, BOX, count=500, nvel=3, rng=RandomParams(seed=2))
+    assert np.all(load.positions >= np.array([[0.0], [0.0]]))
+    assert np.all(load.positions < np.array([[2.0], [1.0]]))
+    # the quiet version is exact even at the edge of the accepted range
+    quiet = _species(
+        loading=InitialLoading(
+            quiet=True,
+            perturbations=(DensityPerturbation(amplitude, mode=1, phase=0.7),),
+        )
+    )
+    load = sample_species(quiet, BOX, count=500, nvel=3, rng=RandomParams(seed=2))
+    assert np.all(load.positions >= np.array([[0.0], [0.0]]))
+    assert np.all(load.positions < np.array([[2.0], [1.0]]))
