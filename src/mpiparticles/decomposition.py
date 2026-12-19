@@ -22,6 +22,11 @@ class Decomposition(Protocol):
     rank``. ``owned_mask`` is the cheap test applied to every marker; ``owners``
     is only evaluated for the markers that failed it. Every position, also one
     outside the domain, must have an owner.
+
+    A decomposition may also have ``neighbours``, the ranks a marker reaches by
+    moving less than a block (the same relation seen from both sides);
+    :func:`~mpiparticles.migrate` then exchanges with those ranks only, and
+    with every rank in the rare step where a marker goes farther.
     """
 
     @property
@@ -161,6 +166,24 @@ class BoxDecomposition:
         low = tuple(float(self._edges[d][int(c)]) for d, c in enumerate(coords))
         high = tuple(float(self._edges[d][int(c) + 1]) for d, c in enumerate(coords))
         return low, high
+
+    @property
+    def neighbours(self) -> tuple[int, ...]:
+        """Return the other ranks whose blocks touch this one, at a face, edge or corner."""
+        found = set()
+        for offset in np.ndindex(*([3] * self.ndim)):
+            coords = []
+            for axis, step in enumerate(offset):
+                c, n = self._coords[axis] + step - 1, self._proc_sizes[axis]
+                if self._periodic[axis]:
+                    c %= n
+                elif not 0 <= c < n:
+                    break
+                coords.append(c)
+            else:
+                found.add(int(np.ravel_multi_index(coords, self._proc_sizes)))
+        found.discard(self.rank)
+        return tuple(sorted(found))
 
     def _axis(self, positions: Array, dim: int) -> Array:
         """Return the coordinates along ``dim``, wrapped if the axis is periodic."""

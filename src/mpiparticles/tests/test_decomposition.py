@@ -82,3 +82,22 @@ def test_validation():
 def test_default_comm_is_serial_world():
     deco = BoxDecomposition(None, [0.0], [1.0], [1])
     assert (deco.rank, deco.size) == (0, 1)
+
+
+@pytest.mark.parametrize(
+    ("proc_sizes", "periodic"),
+    [((4, 1), False), ((4, 1), True), ((3, 2), (False, True)), ((2, 2), True)],
+)
+def test_neighbours_are_the_owners_of_points_just_beyond_the_block(
+    proc_sizes, periodic
+):
+    for rank in range(int(np.prod(proc_sizes))):
+        deco = box(rank, proc_sizes, periodic)
+        (lx, ly), (hx, hy) = deco.bounds()
+        points = [
+            [(lx + hx) / 2 + sx * 0.6 * (hx - lx), (ly + hy) / 2 + sy * 0.6 * (hy - ly)]
+            for sx in (-1, 0, 1)
+            for sy in (-1, 0, 1)
+        ]
+        owners = set(host(deco.owners(xp.asarray(np.array(points).T))).tolist())
+        assert deco.neighbours == tuple(sorted(owners - {rank}))
