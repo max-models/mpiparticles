@@ -41,6 +41,7 @@ from mpiparticles.guiding_centre import (
 )
 from mpiparticles.ids import IdAllocator
 from mpiparticles.injection import MarkerSpecies
+from mpiparticles.loading import MarkerLoad, invert_profile, sample_species
 from mpiparticles.moments import (
     BinAxis,
     bin_axes,
@@ -75,6 +76,7 @@ __all__ = [
     "Decomposition",
     "IdAllocator",
     "ImportanceSampling",
+    "MarkerLoad",
     "MarkerSpecies",
     "MarkerView",
     "ParticleStore",
@@ -95,11 +97,13 @@ __all__ = [
     "magnetic_moment",
     "migrate",
     "migrate_all",
+    "invert_profile",
     "moment_indices",
     "moment_name",
     "moment_values",
     "phase_space_density",
     "proper_velocity",
+    "sample_species",
     "quiet_start",
     "velocity_moments",
 ]

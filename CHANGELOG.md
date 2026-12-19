@@ -6,6 +6,7 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- `sample_species(species, domain, ...)`: the initial markers of a `plasma_params.Species` in a `LoadingRegion`, with its density perturbations, drift, per-component temperatures, quiet start and jitter, a uniform weight, and a spatial decomposition or count share that gives the same global markers on one rank and on several (`MarkerLoad`, `mpiparticles.loading`; `plasma-params` is a dependency).
 - The Boris kernels (`boris_velocity`, `relativistic_boris_velocity`, `push_boris`,
   `push_relativistic_boris`) take float32 markers: Pyccel `TypeVar` versions, and CUDA
   templates whose float instance has no double arithmetic (float overloads of the device
