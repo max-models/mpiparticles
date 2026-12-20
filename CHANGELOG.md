@@ -6,6 +6,10 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- `migrate` and `migrate_all` exchange with the neighbour ranks only when the decomposition
+  has `neighbours` (`BoxDecomposition.neighbours`: the blocks that touch this one, also at an
+  edge or a corner), through `mpiarray.migrate(..., neighbours=...)`; a step where a marker
+  goes farther takes the all-rank path on every rank.
 - `sample_species(species, domain, ...)`: the initial markers of a `plasma_params.Species` in a `LoadingRegion`, with its density perturbations, drift, per-component temperatures, quiet start and jitter, a uniform weight, and a spatial decomposition or count share that gives the same global markers on one rank and on several (`MarkerLoad`, `mpiparticles.loading`; `plasma-params` is a dependency).
 - The Boris kernels (`boris_velocity`, `relativistic_boris_velocity`, `push_boris`,
   `push_relativistic_boris`) take float32 markers: Pyccel `TypeVar` versions, and CUDA
