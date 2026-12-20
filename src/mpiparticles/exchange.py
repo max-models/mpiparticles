@@ -125,7 +125,11 @@ def _migrate(
     # the collective: its time includes the wait for the slowest rank
     with sp.region("mpiparticles.migrate.exchange", tags=PROFILE_TAGS):
         arrived, arrived_ids = mpa.migrate(
-            destinations, packed, ids, comm=decomposition.comm
+            destinations,
+            packed,
+            ids,
+            comm=decomposition.comm,
+            neighbours=getattr(decomposition, "neighbours", None),
         )
     counts = []
     owner = xp.rint(arrived[:, -1]).astype(xp.int64) if tagged else None
@@ -147,7 +151,8 @@ def migrate(store: ParticleStore, decomposition: Decomposition) -> tuple[int, in
     Collective: every rank of ``decomposition.comm`` must call it, also a rank
     with nothing to send (it still takes part in the exchange). Only the leavers
     travel: the cheap ``owned_mask`` test finds them, ``owners`` is evaluated
-    for them alone, and they are sent with :func:`mpiarray.migrate` as two
+    for them alone, and they are sent with :func:`mpiarray.migrate` (to the
+    decomposition's ``neighbours`` only, when it has them) as two
     arrays, one float matrix with a row ``(position, velocity, weight)`` per
     marker and the ids as a separate int64 array, so ids are never cast to float
     and stay exact above ``2**53``. The arrivals, with their ids kept, take the
