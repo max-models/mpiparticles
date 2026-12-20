@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from mpiparticles import BoxDecomposition, IdAllocator, ParticleStore, migrate_all
-from mpiparticles.exchange import _pack, _place_arrivals, _unpack
+from mpiparticles.exchange import _flagged, _pack, _place_arrivals, _unpack
 
 
 def host(array):
@@ -173,6 +173,31 @@ def test_untagged_rows_of_full_width_are_unpacked_as_they_are():
     store = make_store(3)
     rows = _pack(store, xp.asarray(np.array([0, 2], dtype=np.int64)), 1, None)
     assert _unpack(store, rows, 1) is rows
+
+
+def test_a_leaver_mask_flags_only_alive_rows():
+    store = make_store(5)
+    mask = xp.asarray(np.array([True, True, True, False, True]))
+    assert host(_flagged(store, mask)).tolist() == [0, 1, 2, 4]
+    dead = np.zeros(5, dtype=bool)
+    dead[1] = True
+    store.deactivate(xp.asarray(dead))
+    assert host(_flagged(store, mask)).tolist() == [0, 2, 4]
+    with pytest.raises(ValueError, match="leaver mask"):
+        _flagged(store, xp.asarray(np.ones(4, dtype=bool)))
+    with pytest.raises(ValueError, match="leaver mask"):
+        _flagged(store, xp.asarray(np.ones(5, dtype=np.int64)))
+
+
+def test_leaver_masks_are_checked_against_the_stores():
+    stores = [make_store(3), make_store(2)]
+    deco = BoxDecomposition(None, [0.0], [10.0], [1])
+    with pytest.raises(ValueError, match="leavers"):
+        migrate_all(stores, deco, leavers=[None])
+    assert migrate_all(stores, deco, leavers=[xp.zeros(3, dtype=bool), None]) == [
+        (0, 0),
+        (0, 0),
+    ]
 
 
 def test_migrate_all_on_one_rank_moves_nothing():
