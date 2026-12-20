@@ -14,6 +14,7 @@ sidebar:
 | `comm`, `rank`, `size` | the communicator whose ranks own the subdomains                  |
 | `owners(positions)`    | owning rank of every column of an `(ndim, n)` array, an int array |
 | `owned_mask(positions)`| bool array: which columns this rank owns                         |
+| `neighbours` (optional)| the ranks whose subdomains touch this one, a tuple of ints       |
 
 Both lookups take backend arrays (NumPy or CuPy) and must follow the same rule:
 `owned_mask(x)[i]` is true exactly when `owners(x)[i] == rank`. Every position, also one outside the
@@ -46,7 +47,10 @@ send. It
 1. selects the leavers (alive markers not owned by this rank) with `owned_mask`;
 2. looks up `owners` for the leavers only;
 3. sends only the leavers with `mpiarray.migrate`, as two arrays: a float matrix with a
-   `(position, velocity, weight)` row per marker, and the ids as a separate int64 array;
+   `(position, velocity, weight)` row per marker, and the ids as a separate int64 array. When
+   the decomposition has `neighbours` (`BoxDecomposition` has), a rank exchanges with those
+   ranks only, so the cost does not grow with the number of ranks; in a step where a marker
+   goes farther than a neighbour on any rank, every rank takes the all-rank path for that step;
 4. marks the leavers dead locally (the next `compact` drops them) and appends the arrivals,
    keeping their ids.
 
