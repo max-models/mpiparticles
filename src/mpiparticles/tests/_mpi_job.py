@@ -134,6 +134,26 @@ def main() -> None:
     # everything is home now: a second migration sends nothing but still runs
     assert migrate(store, deco) == (0, 0)
 
+    # a leaver mask from the push: same markers, and a dead marker flagged
+    # True is never sent
+    flagged = make_store(deco, big=False)
+    flagged_ids = set(gather_columns(flagged.active_ids(), COMM, root=None).tolist())
+    flagged.add(xp.zeros((2, 1)), xp.zeros((3, 1)))
+    rng = np.random.default_rng(90 + RANK)
+    count = flagged.length
+    dead = np.zeros(count, dtype=bool)
+    dead[-1] = True
+    flagged.deactivate(xp.asarray(dead))
+    flagged.positions[:, :count] += xp.asarray(rng.uniform(-0.4, 0.4, size=(2, count)))
+    mask = ~deco.owned_mask(flagged.positions[:, :count])
+    mask[-1] = True
+    expected_flagged = int(xp.count_nonzero(flagged.alive[:count] & mask))
+    sent, received = migrate(flagged, deco, leavers=xp.asarray(mask))
+    assert sent == expected_flagged
+    check_state(flagged, deco, flagged_ids)
+    total_flagged = COMM.allreduce(sent)
+    assert total_flagged == COMM.allreduce(received) and total_flagged > 0
+
     # push markers around a periodic box for a while and migrate each step
     deco = BoxDecomposition(COMM, [0.0, 0.0], [1.0, 1.0], PROC_SIZES, periodic=True)
     rng = np.random.default_rng(100 + RANK)

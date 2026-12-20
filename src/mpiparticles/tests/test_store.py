@@ -99,6 +99,32 @@ def test_deactivate_compact_keeps_order_and_ids():
     assert not host(store.alive[3:6]).any() and host(store.ids[3:6]).tolist() == [0] * 3
 
 
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+@pytest.mark.parametrize("start", [0, 2])
+def test_compact_keeps_the_rows_before_start_and_the_alive_order(dtype, start):
+    store = filled_store(6, dtype=dtype)
+    ids = host(store.ids[:6]).copy()
+    store.deactivate(xp.asarray([False, True, False, True, False, True]))
+    store.compact(start)
+    alive_indices = [0, 2, 4]
+    expected = list(range(start)) + [i for i in alive_indices if i >= start]
+    assert store.length == len(expected)
+    assert host(store.ids[: store.length]).tolist() == ids[expected].tolist()
+    assert host(store.positions[0, : store.length]).tolist() == [
+        float(index) for index in expected
+    ]
+    assert host(store.velocities[:, : store.length]).tolist() == [
+        [float(-index) for index in expected],
+        [float(-index - 1) for index in expected],
+        [float(-index - 2) for index in expected],
+    ]
+    assert host(store.weights[: store.length]).tolist() == [
+        float(index + 1) for index in expected
+    ]
+    assert store.positions.dtype == np.dtype(dtype)
+    assert not host(store.alive[store.length : 6]).any()
+
+
 def test_compact_if_needed_threshold():
     store = filled_store(8)
     store.deactivate(xp.asarray([True, True] + [False] * 6))

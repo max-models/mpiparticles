@@ -13,6 +13,7 @@ import scope_profiler as sp
 from mpiparticles._profiling import PROFILE_TAGS
 from mpiparticles._types import Array
 from mpiparticles.ids import IdAllocator
+from mpiparticles.kernels.compact_rows import kernel as COMPACT_ROWS
 from mpiparticles.kernels.counting_sort import kernel as COUNTING_SORT
 from mpiparticles.kernels.gather_row import kernel as GATHER_ROW
 
@@ -431,18 +432,35 @@ class ParticleStore:
 
         With ``start``, only the rows from ``start`` on: their alive markers move
         to ``start``, and the rows before it stay as they are (dead ones included).
+        On the host the fields are compacted in place, one row at a time
+        (`compact_rows`); on a device the arrays are compacted by
+        `cunumpy.algorithms.compact_by_mask`.
         """
         end = self._length
         if end <= start:
             return
-        count = xp.algorithms.compact_by_mask(
-            self._alive[start:end],
-            self._positions[:, start:end],
-            self._velocities[:, start:end],
-            self._weights[start:end],
-            self._ids[start:end],
-            axis=-1,
-        )
+        if type(self._positions) is np.ndarray:
+            out = np.empty(1, dtype=np.int64)
+            COMPACT_ROWS(
+                self._positions,
+                self._velocities,
+                self._weights,
+                self._ids,
+                self._alive,
+                int(start),
+                int(end),
+                out,
+            )
+            count = int(out[0])
+        else:
+            count = xp.algorithms.compact_by_mask(
+                self._alive[start:end],
+                self._positions[:, start:end],
+                self._velocities[:, start:end],
+                self._weights[start:end],
+                self._ids[start:end],
+                axis=-1,
+            )
         self._keep_first(start + count, start)
 
     def compact_if_needed(self, max_dead_fraction: float = 0.25) -> bool:

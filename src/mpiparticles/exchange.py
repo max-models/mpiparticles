@@ -27,6 +27,19 @@ def _leavers(
     return leaving + start if start else leaving
 
 
+@sp.profile("mpiparticles.migrate.flagged", tags=PROFILE_TAGS)
+def _flagged(store: ParticleStore, mask: Array) -> Array:
+    """Return the indices of the alive markers a push flagged as leaving this rank."""
+    end = store.length
+    mask = xp.asarray(mask)
+    if mask.shape != (end,) or mask.dtype.kind != "b":
+        raise ValueError(
+            f"a leaver mask must be {end} bools (the store's length), got "
+            f"{mask.shape}, {mask.dtype}"
+        )
+    return xp.nonzero(store.alive[:end] & mask)[0]
+
+
 @sp.profile("mpiparticles.migrate.place", tags=PROFILE_TAGS)
 def _place_arrivals(
     store: ParticleStore, leaving: Array, arrived: Array, arrived_ids: Array
@@ -91,9 +104,13 @@ def _unpack(store: ParticleStore, rows: Array, nvel: int) -> Array:
 
 
 def _migrate(
-    stores: tuple[ParticleStore, ...], decomposition: Decomposition
+    stores: tuple[ParticleStore, ...],
+    decomposition: Decomposition,
+    leavers: Sequence[Array | None] | None = None,
 ) -> list[tuple[int, int]]:
     """Migrate ``stores`` in one exchange; per store (sent, received)."""
+    if leavers is not None and len(leavers) != len(stores):
+        raise ValueError(f"leavers has {len(leavers)} entries for {len(stores)} stores")
     if decomposition.size == 1 or not stores:
         return [(0, 0)] * len(stores)
     ndim, dtype = stores[0].ndim, stores[0].dtype
@@ -102,7 +119,12 @@ def _migrate(
     nvel = max(s.nvel for s in stores)
     tagged = len(stores) > 1
     width = ndim + nvel + 1 + int(tagged)
-    leavings = [_leavers(store, decomposition) for store in stores]
+    leavings = [
+        _flagged(store, leavers[index])
+        if leavers is not None and leavers[index] is not None
+        else _leavers(store, decomposition)
+        for index, store in enumerate(stores)
+    ]
     destinations, packed, ids = [], [], []
     for index, (store, leaving) in enumerate(zip(stores, leavings, strict=True)):
         if not leaving.size:
@@ -145,7 +167,12 @@ def _migrate(
 
 
 @sp.profile("mpiparticles.migrate", tags=PROFILE_TAGS)
-def migrate(store: ParticleStore, decomposition: Decomposition) -> tuple[int, int]:
+def migrate(
+    store: ParticleStore,
+    decomposition: Decomposition,
+    *,
+    leavers: Array | None = None,
+) -> tuple[int, int]:
     """Send the markers that left this rank's subdomain to their owners.
 
     Collective: every rank of ``decomposition.comm`` must call it, also a rank
@@ -173,18 +200,28 @@ def migrate(store: ParticleStore, decomposition: Decomposition) -> tuple[int, in
         This rank's markers.
     decomposition : Decomposition
         Which rank owns which position.
+    leavers : array of bool, optional
+        A mask over the stored rows, True for the alive markers the last push
+        left outside this rank's block (the leaver flag of a push kernel):
+        the migration then takes the leaver rows from the mask instead of testing
+        every marker against the decomposition. Dead markers are never sent,
+        whatever the mask says. Default: test with ``decomposition.owned_mask``.
 
     Returns
     -------
     tuple of int
         The number of markers sent away and received by this rank.
     """
-    return _migrate((store,), decomposition)[0]
+    masks = None if leavers is None else (leavers,)
+    return _migrate((store,), decomposition, leavers=masks)[0]
 
 
 @sp.profile("mpiparticles.migrate", tags=PROFILE_TAGS)
 def migrate_all(
-    stores: Sequence[ParticleStore], decomposition: Decomposition
+    stores: Sequence[ParticleStore],
+    decomposition: Decomposition,
+    *,
+    leavers: Sequence[Array | None] | None = None,
 ) -> list[tuple[int, int]]:
     """Migrate the markers of several stores in one exchange (see :func:`migrate`).
 
@@ -200,13 +237,20 @@ def migrate_all(
         This rank's stores, the same number and order on every rank.
     decomposition : Decomposition
         Which rank owns which position, the same for every store.
+    leavers : sequence of arrays of bool, optional
+        Per store, the leaver mask of its last push (``None`` for a store
+        without one, which is tested with ``owned_mask`` as in :func:`migrate`).
 
     Returns
     -------
     list of tuple of int
         Per store, the number of markers sent away and received by this rank.
     """
-    return _migrate(tuple(stores), decomposition)
+    return _migrate(
+        tuple(stores),
+        decomposition,
+        leavers=None if leavers is None else tuple(leavers),
+    )
 
 
 @sp.profile("mpiparticles.keep_owned", tags=PROFILE_TAGS)
