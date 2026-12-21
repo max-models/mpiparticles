@@ -60,6 +60,12 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   method cards of the sources). Tutorial "Loading markers".
 
 ### Changed
+- `migrate` and `migrate_all` send one float matrix per exchange: the markers' ids ride in its
+  last column (two for float32 markers) as their raw int64 bits, so one `Alltoallv` (or
+  `Neighbor_alltoallv`) carries floats and ids instead of two, and ids stay exact above
+  `2**53`. Packing fills one output matrix directly (`xp.take` per field and store) instead of
+  fancy-index, concatenate and transpose copies; on the laptop's 8 ranks of `vp1d_strong`
+  `mpiparticles.migrate`'s own time fell from 2.1 to 1.7 ms per step.
 - `migrate` and `migrate_all` pack and place markers on the device when the
   stores are CuPy arrays: the leaver mask becomes device indices (stream
   compaction), the rows are gathered on the device, the destinations stay

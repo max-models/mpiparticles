@@ -46,11 +46,13 @@ send. It
 
 1. selects the leavers (alive markers not owned by this rank) with `owned_mask`;
 2. looks up `owners` for the leavers only;
-3. sends only the leavers with `mpiarray.migrate`, as two arrays: a float matrix with a
-   `(position, velocity, weight)` row per marker, and the ids as a separate int64 array. When
-   the decomposition has `neighbours` (`BoxDecomposition` has), a rank exchanges with those
-   ranks only, so the cost does not grow with the number of ranks; in a step where a marker
-   goes farther than a neighbour on any rank, every rank takes the all-rank path for that step;
+3. sends only the leavers with `mpiarray.migrate`: one float matrix with a
+   `(position, velocity, weight)` row per marker, the ids in its last column (two columns for
+   float32) as their raw int64 bits, so one `Alltoallv` carries markers and ids and the ids
+   stay exact above `2**53`. When the decomposition has `neighbours` (`BoxDecomposition` has),
+   a rank exchanges with those ranks only, so the cost does not grow with the number of
+   ranks; in a step where a marker goes farther than a neighbour on any rank, every rank takes
+   the all-rank path for that step;
 4. marks the leavers dead locally (the next `compact` drops them) and appends the arrivals,
    keeping their ids.
 
@@ -74,8 +76,8 @@ counts = migrate_all([electrons, ions], decomposition)  # [(sent, received), ...
 
 A model with several species migrates them all in one collective: the ranks wait for the
 slowest one once per step instead of once per species. The stores need the same `ndim` and dtype;
-their velocity counts may differ (the rows are padded to the largest), and a last column says which
-store a row belongs to. Every rank passes its stores in the same order.
+their velocity counts may differ (the rows are padded to the largest), and a tag column (before
+the id columns) says which store a row belongs to. Every rank passes its stores in the same order.
 
 `keep_owned(store, decomposition)` is not collective: it drops the markers this rank does not own,
 for markers that every rank loaded from the same global description.

@@ -26,5 +26,5 @@ serial one (rank 0 of 1), which is only right on a single rank.
   so arriving markers cannot collide with new ones.
 - `next_id` is the next id to hand out; it is saved by `ParticleStore.snapshot()` and restored by `restore()`.
 
-Ids are sent as int64 during migration and sorted as int64, so they are exact above 2^53.
-`clear()` empties a store without resetting the counter: ids are never reused.
+Ids travel in the float migration rows as their raw int64 bits and are sorted as int64, so they
+are exact above 2^53. `clear()` empties a store without resetting the counter: ids are never reused.
