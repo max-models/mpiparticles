@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any
 
 import cunumpy as xp
 import mpiarray as mpa
@@ -137,7 +138,7 @@ def _checked_leavers(
 
 
 def _raise_mask_problem(
-    decomposition: Decomposition, width: int, dtype: object, problem: str
+    decomposition: Decomposition, width: int, dtype: Any, problem: str
 ) -> None:
     """Raise ``problem`` on every rank through the exchange's error reduction.
 
