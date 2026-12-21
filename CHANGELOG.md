@@ -6,6 +6,12 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- The guiding-centre kernels (`guiding_centre_rates`, `guiding_centre_velocity`) take
+  float32 markers: Pyccel `TypeVar` versions, CUDA templates with float overloads in
+  `guiding_centre.cuh` (no double arithmetic in the float instances). `guiding_centre_step`
+  and `guiding_centre_push` keep float32 positions and velocities in place, converting only
+  the fields at the markers to the markers' dtype; picnic's `GuidingCentrePush` keeps
+  float32 stores without a float64 copy.
 - `compact_rows` host kernel (Pyccel, NumPy fallback): `ParticleStore.compact` moves the alive
   columns of each field in place, one row at a time, instead of `compact_by_mask`'s
   temporary arrays; 14.6 against 49.5 ms for 1.8M markers on one core.
@@ -60,6 +66,14 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `2**53`. Packing fills one output matrix directly (`xp.take` per field and store) instead of
   fancy-index, concatenate and transpose copies; on the laptop's 8 ranks of `vp1d_strong`
   `mpiparticles.migrate`'s own time fell from 2.1 to 1.7 ms per step.
+- `migrate` and `migrate_all` pack and place markers on the device when the
+  stores are CuPy arrays: the leaver mask becomes device indices (stream
+  compaction), the rows are gathered on the device, the destinations stay
+  there for `mpiarray.migrate`, and arrivals are written into the leavers' rows
+  or appended on the device without host validation of every row. Only the
+  per-rank counts and the scalar id maximum cross to the host. Leaver masks are
+  validated before the exchange, and a wrong shape, dtype or number of masks
+  raises on every rank (also on one rank, instead of being ignored).
 - `as_generator(None)` returns the shared process generator of cunumpy's
   `random_streams` instead of a fresh generator seeded by the operating system, so that
   `random_streams.seed(seed, rank)` reproduces the draws of sources created without a seed.

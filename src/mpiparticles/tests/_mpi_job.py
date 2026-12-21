@@ -271,6 +271,17 @@ def main() -> None:
         sum(r for _, r in counts)
     )
 
+    # a wrong-length leaver mask on one rank raises on every rank, not only there
+    try:
+        if RANK == 0:
+            migrate(store, deco, leavers=xp.zeros(store.length + 1, dtype=bool))
+        else:
+            migrate(store, deco)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a wrong-size leaver mask was accepted")
+
     # markers every rank loaded alike: each keeps its share
     shared = ParticleStore(2, 3, id_allocator=IdAllocator(RANK, SIZE))
     points = np.random.default_rng(7).uniform(0.0, 1.0, size=(2, 500))

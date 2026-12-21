@@ -22,8 +22,10 @@ are left out.
 :func:`guiding_centre_step` works on plain arrays, :func:`guiding_centre_push` on the
 markers of a :class:`~mpiparticles.ParticleStore`. Both take the fields as a function of the
 positions, ``fields(points) -> (E, B, grad_B, kappa)`` each ``(3, N)``: gathered from a grid
-by the caller (mpifield) or prescribed. In 1D and 2D the axes that are not simulated are
-ignorable: the drift along them is dropped. The per-marker arithmetic is the blocks of
+by the caller (mpifield) or prescribed. The markers may be float32 or float64; the fields at
+the markers and the kernels take the markers' element type (float32 fields are cast to it).
+In 1D and 2D the axes that are not simulated are ignorable: the drift along them is
+dropped. The per-marker arithmetic is the blocks of
 `mpiparticles.kernels.guiding_centre` (kernels ``guiding_centre_rates`` and
 ``guiding_centre_velocity``: Pyccel on the CPU, CUDA for CuPy arrays), which fused pushes of
 other codes can include as well.
@@ -72,35 +74,33 @@ def magnetic_moment(velocities: Array, b_field: Array, mass: float) -> Array:
     return 0.5 * mass * v_perp_squared / magnitude
 
 
-def _c_order(values: Array, module) -> Array:
-    """Return a C-ordered float copy (Pyccel checks the strides, also of a ``(3, 1)`` array)."""
-    out = module.empty(values.shape, dtype=float, order="C")
-    out[...] = values
-    return out
+def _step_array(values: Array, module, dtype) -> Array:
+    """Return ``values`` as a C-ordered array of ``dtype``, copied only where needed.
 
-
-def _contiguous(values: Array, module) -> Array:
-    """Return ``values`` as a C-ordered float array, copied only where it is not one."""
+    Pyccel checks the strides, which a ``(3, 1)`` view can have of another shape; the
+    buffers of a float32 store stay float32 (the kernels take one element type).
+    """
     values = module.asarray(values)
-    # Pyccel checks the strides, which a ``(3, 1)`` view can have of another shape
     expected = tuple(
         int(module.prod(module.asarray(values.shape[a + 1 :]))) * values.itemsize
         for a in range(values.ndim)
     )
     if (
-        values.dtype == module.float64
+        values.dtype == dtype
         and values.flags.c_contiguous
         and tuple(values.strides) == expected
     ):
         return values
-    return _c_order(values, module)
+    out = module.empty(values.shape, dtype=dtype, order="C")
+    out[...] = values
+    return out
 
 
 def _rates(here, v_par, mu, charge, mass, module, drift=None, accel=None):
     """Run ``rates_kernel`` in the fields ``here`` (C-ordered), into the buffers."""
     count = v_par.shape[0]
-    drift = module.empty((3, count)) if drift is None else drift
-    accel = module.empty(count) if accel is None else accel
+    drift = module.empty((3, count), dtype=v_par.dtype) if drift is None else drift
+    accel = module.empty(count, dtype=v_par.dtype) if accel is None else accel
     rates_kernel(*here, v_par, mu, float(charge), float(mass), drift, accel)
     return drift, accel
 
@@ -119,10 +119,11 @@ def guiding_centre_step(
     Parameters
     ----------
     positions : array
-        The guiding centres, ``(ndim, N)`` with ``ndim`` 1, 2 or 3.
+        The guiding centres, ``(ndim, N)`` with ``ndim`` 1, 2 or 3, float32 or float64.
     velocities : array
-        The stored velocities, ``(3, N)``: ``v_par`` and ``mu`` are taken from them, and
-        they are replaced by ``v_par b + v_perp e_perp`` in the field at the new position.
+        The stored velocities, ``(3, N)``, same element type as ``positions``: ``v_par``
+        and ``mu`` are taken from them, and they are replaced by
+        ``v_par b + v_perp e_perp`` in the field at the new position.
     fields : callable
         ``fields(points) -> (E, B, grad_B, kappa)``, each ``(3, N)`` at the ``(ndim, N)``
         points; ``B`` without zeros.
@@ -150,25 +151,35 @@ def guiding_centre_step(
     if positions.shape[1] == 0:
         return
     module = xp.get_array_module(positions)
-    here = tuple(_contiguous(f, module) for f in fields(positions))
+    if positions.dtype == velocities.dtype and positions.dtype in (
+        module.float32,
+        module.float64,
+    ):
+        dtype = positions.dtype
+    else:
+        dtype = module.float64
+    stored = _step_array(velocities, module, dtype)
+    work = _step_array(positions, module, dtype)
+    here = tuple(_step_array(f, module, dtype) for f in fields(work))
     b_old = here[1]
     magnitude = module.sqrt(module.sum(b_old * b_old, axis=0))
-    v_par = module.sum(velocities * b_old, axis=0) / magnitude
-    mu = magnetic_moment(velocities, b_old, mass)
+    v_par = module.asarray(module.sum(stored * b_old, axis=0) / magnitude, dtype=dtype)
+    mu = module.asarray(magnetic_moment(stored, b_old, mass), dtype=dtype)
     # the kick: v_par by the parallel and mirror forces at the start
     drift, accel = _rates(here, v_par, mu, charge, mass, module)
     v_par += dt * accel
     # the drift: the midpoint rule for X with the new v_par, in the given field
     _rates(here, v_par, mu, charge, mass, module, drift, accel)
-    midpoint = positions + 0.5 * dt * drift[:ndim]
-    middle = tuple(_contiguous(f, module) for f in fields(midpoint))
+    midpoint = work + 0.5 * dt * drift[:ndim]
+    middle = tuple(_step_array(f, module, dtype) for f in fields(midpoint))
     _rates(middle, v_par, mu, charge, mass, module, drift, accel)
-    positions += dt * drift[:ndim]
-    b_new = _contiguous(fields(positions)[1], module)
-    stored = _contiguous(velocities, module)
+    work += dt * drift[:ndim]
+    b_new = _step_array(fields(work)[1], module, dtype)
     velocity_kernel(stored, b_old, b_new, v_par, mu, float(mass))
     if stored is not velocities:
         velocities[...] = stored
+    if work is not positions:
+        positions[...] = work
 
 
 @sp.profile("mpiparticles.guiding_centre_push", tags=PROFILE_TAGS)
@@ -207,8 +218,8 @@ def guiding_centre_push(
     rows = module.nonzero(store.alive[:length])[0]
     if rows.size == 0:
         return
-    positions = _c_order(store.positions[:, rows], module)
-    velocities = _c_order(store.velocities[:, rows], module)
+    positions = _step_array(store.positions[:, rows], module, store.positions.dtype)
+    velocities = _step_array(store.velocities[:, rows], module, store.velocities.dtype)
     guiding_centre_step(positions, velocities, fields, dt, charge, mass)
     store.positions[:, rows] = positions
     store.velocities[:, rows] = velocities

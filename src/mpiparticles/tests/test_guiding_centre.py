@@ -94,18 +94,176 @@ def test_the_cuda_kernels_are_the_pyccel_blocks():
     rng = np.random.default_rng(2)
     args = _rates_case(rng)
     drift, accel = np.empty((3, N)), np.empty(N)
-    emulate_cuda_kernel(
-        KERNELS["guiding_centre_rates"].cuda_kernel, *args, drift, accel, n_threads=N
-    )
+    rates = KERNELS["guiding_centre_rates"].cuda_kernel.kernel_for(*args, drift, accel)
+    emulate_cuda_kernel(rates, *args, drift, accel, n_threads=N)
     expected = _pyccel_rates(*args)
     np.testing.assert_allclose(drift, expected[0], rtol=1e-13, atol=1e-13)
     np.testing.assert_allclose(accel, expected[1], rtol=1e-13, atol=1e-13)
     args = _velocity_case(rng)
     expected = _pyccel_velocity(*args)
-    emulate_cuda_kernel(
-        KERNELS["guiding_centre_velocity"].cuda_kernel, *args, n_threads=N
-    )
+    velocity = KERNELS["guiding_centre_velocity"].cuda_kernel.kernel_for(*args)
+    emulate_cuda_kernel(velocity, *args, n_threads=N)
     np.testing.assert_allclose(args[0], expected, rtol=1e-12, atol=1e-12)
+
+
+def _as_float32(args):
+    return [a.astype(np.float32) if isinstance(a, np.ndarray) else a for a in args]
+
+
+def _assert_close(got, expected, rtol):
+    scale = max(float(np.abs(expected).max()), 1e-30)
+    np.testing.assert_allclose(got / scale, expected / scale, rtol=0.0, atol=rtol)
+
+
+def _rates_float32(rng):
+    args = _as_float32(_rates_case(rng))
+    drift = np.empty((3, N), dtype=np.float32)
+    accel = np.empty(N, dtype=np.float32)
+    return args, drift, accel
+
+
+def _velocity_float32(rng):
+    args = _as_float32(_velocity_case(rng))
+    return args
+
+
+@pytest.mark.parametrize("implementation", ["pyccel", "numpy"])
+def test_the_host_guiding_centre_kernels_take_float32(implementation):
+    rates = KERNELS["guiding_centre_rates"].host_kernel.kernel
+    velocity = KERNELS["guiding_centre_velocity"].host_kernel.kernel
+    if not rates.available(implementation) or not velocity.available(implementation):
+        pytest.skip(f"no {implementation} version")
+    rng = np.random.default_rng(20)
+    args, drift, accel = _rates_float32(rng)
+    rates.get(implementation)(*args, drift, accel)
+    assert drift.dtype == accel.dtype == np.float32
+    wide = [a.astype(np.float64) if isinstance(a, np.ndarray) else a for a in args]
+    expected = _pyccel_rates(*wide)
+    _assert_close(drift, expected[0], 3e-5)
+    _assert_close(accel, expected[1], 3e-5)
+
+    args = _velocity_float32(rng)
+    wide = [a.astype(np.float64) if isinstance(a, np.ndarray) else a for a in args]
+    expected = _pyccel_velocity(*wide)
+    velocity.get(implementation)(*args)
+    assert args[0].dtype == np.float32
+    _assert_close(args[0], expected, 3e-5)
+
+
+def test_the_host_guiding_centre_kernels_refuse_mixed_element_types():
+    rng = np.random.default_rng(21)
+    args, drift, accel = _rates_float32(rng)
+    rates = KERNELS["guiding_centre_rates"].host_kernel.kernel
+    if not rates.available("pyccel"):
+        pytest.skip("no pyccel version")
+    with pytest.raises(TypeError):
+        rates.get("pyccel")(*args, drift.astype(np.float64), accel)
+    args = _velocity_float32(rng)
+    velocity = KERNELS["guiding_centre_velocity"].host_kernel.kernel
+    if not velocity.available("pyccel"):
+        pytest.skip("no pyccel version")
+    with pytest.raises(TypeError):
+        velocity.get("pyccel")(args[0], args[1], args[2].astype(np.float64), *args[3:])
+
+
+@EMULATOR
+def test_the_cuda_guiding_centre_kernels_have_a_float32_instance():
+    rng = np.random.default_rng(22)
+    args, drift, accel = _rates_float32(rng)
+    rates = KERNELS["guiding_centre_rates"].cuda_kernel.kernel_for(*args, drift, accel)
+    assert "float" in rates.expression
+    emulate_cuda_kernel(rates, *args, drift, accel, n_threads=N)
+    wide = [a.astype(np.float64) if isinstance(a, np.ndarray) else a for a in args]
+    expected = _pyccel_rates(*wide)
+    _assert_close(drift, expected[0], 3e-5)
+    _assert_close(accel, expected[1], 3e-5)
+    assert not np.array_equal(drift, expected[0].astype(np.float32))
+    assert not np.array_equal(accel, expected[1].astype(np.float32))
+
+    args = _velocity_float32(rng)
+    wide = [a.astype(np.float64) if isinstance(a, np.ndarray) else a for a in args]
+    expected = _pyccel_velocity(*wide)
+    velocity = KERNELS["guiding_centre_velocity"].cuda_kernel.kernel_for(*args)
+    assert "float" in velocity.expression
+    emulate_cuda_kernel(velocity, *args, n_threads=N)
+    _assert_close(args[0], expected, 3e-5)
+    assert not np.array_equal(args[0], expected.astype(np.float32))
+
+
+def test_guiding_centre_step_keeps_float32_markers(monkeypatch):
+    from mpiparticles import guiding_centre as gc
+
+    calls = {"rates": [], "velocity": []}
+
+    def spy(name, kernel):
+        def wrapped(*args, **kwargs):
+            calls[name].append(args)
+            return kernel(*args, **kwargs)
+
+        return wrapped
+
+    monkeypatch.setattr(gc, "rates_kernel", spy("rates", gc.rates_kernel))
+    monkeypatch.setattr(gc, "velocity_kernel", spy("velocity", gc.velocity_kernel))
+    rng = np.random.default_rng(23)
+    x0 = rng.normal(size=(2, 40)).astype(np.float32)
+    v0 = rng.normal(size=(3, 40)).astype(np.float32)
+
+    def fields(points):
+        dtype = points.dtype
+        n = points.shape[1]
+        b = np.tile(np.array([[0.0], [0.0], [1.0]], dtype=dtype), (1, n))
+        e = np.tile(np.array([[0.3], [0.1], [0.0]], dtype=dtype), (1, n))
+        g = np.tile(np.array([[0.2], [0.0], [0.0]], dtype=dtype), (1, n))
+        return e, b, g, np.zeros((3, n), dtype=dtype)
+
+    x, v = x0.copy(), v0.copy()
+    mp.guiding_centre_step(x, v, fields, 0.1, -1.0, 2.0)
+    assert x.dtype == v.dtype == np.float32
+    assert len(calls["rates"]) == 3 and len(calls["velocity"]) == 1
+    for args in calls["rates"]:
+        assert all(a.dtype == np.float32 for a in args[:6])
+        assert args[-2].dtype == args[-1].dtype == np.float32
+    (velocity_args,) = calls["velocity"]
+    assert velocity_args[0] is v
+    assert all(a.dtype == np.float32 for a in velocity_args[:5])
+    x64, v64 = x0.astype(np.float64), v0.astype(np.float64)
+    mp.guiding_centre_step(x64, v64, fields, 0.1, -1.0, 2.0)
+    _assert_close(x, x64, 3e-5)
+    _assert_close(v, v64, 3e-5)
+
+    calls["rates"].clear()
+    calls["velocity"].clear()
+    store = mp.ParticleStore(ndim=2, nvel=3, dtype=np.float32)
+    store.add(x0, v0)
+    mp.guiding_centre_push(store, fields, 0.1, -1.0, 2.0)
+    assert store.positions.dtype == store.velocities.dtype == np.float32
+    assert len(calls["rates"]) == 3 and len(calls["velocity"]) == 1
+    for args in calls["rates"]:
+        assert all(a.dtype == np.float32 for a in args[:6])
+    assert all(a.dtype == np.float32 for a in calls["velocity"][0][:5])
+    _assert_close(store.positions, x, 3e-5)
+    _assert_close(store.velocities, v, 3e-5)
+
+
+def test_guiding_centre_mixed_marker_dtypes_use_float64_arithmetic():
+    rng = np.random.default_rng(24)
+    x0 = rng.normal(size=(2, 5)).astype(np.float32)
+    v0 = rng.normal(size=(3, 5)).astype(np.float64)
+
+    def fields(points):
+        n = points.shape[1]
+        b = np.tile(np.array([[0.0], [0.0], [1.0]]), (1, n))
+        e = np.tile(np.array([[0.3], [0.1], [0.0]]), (1, n))
+        return e, b, np.zeros((3, n)), np.zeros((3, n))
+
+    x, v = x0.copy(), v0.copy()
+    mp.guiding_centre_step(x, v, fields, 0.1, -1.0, 2.0)
+    assert x.dtype == np.float32 and v.dtype == np.float64
+    x64 = x0.astype(np.float64)
+    v64 = v0.copy()
+    mp.guiding_centre_step(x64, v64, fields, 0.1, -1.0, 2.0)
+    np.testing.assert_array_equal(x, x64.astype(np.float32))
+    np.testing.assert_array_equal(v, v64)
 
 
 @EMULATOR
