@@ -14,9 +14,6 @@ resolution-markers = [
     "python_full_version < '3.11'",
 ]
 
-[manifest]
-overrides = [{ name = "plasma-params", git = "https://github.com/max-models/plasma-params?branch=max%2Fs18-sampler" }]
-
 [[package]]
 name = "anyio"
 version = "4.15.1"
@@ -2633,7 +2630,7 @@ wheels = [
 [[package]]
 name = "mpiarray"
 version = "0.2.1"
-source = { git = "https://github.com/max-models/mpiarray?branch=devel#91104c67c00b749256ffcc2fc44eabad63e3af52" }
+source = { git = "https://github.com/max-models/mpiarray?branch=devel#0f0f24789df078c0f4e241158569dc7086665370" }
 dependencies = [
     { name = "cunumpy" },
     { name = "maybempi" },
@@ -2730,7 +2727,7 @@ requires-dist = [
     { name = "nbclient", marker = "extra == 'docs'", specifier = ">=0.11" },
     { name = "nbformat", marker = "extra == 'docs'", specifier = ">=5.11.1" },
     { name = "numpy" },
-    { name = "plasma-params", git = "https://github.com/max-models/plasma-params?branch=max%2Fs18-sampler" },
+    { name = "plasma-params", git = "https://github.com/max-models/plasma-params?branch=devel" },
     { name = "plasma-plots", extras = ["web"], marker = "extra == 'docs'", git = "https://github.com/max-models/plasma-plots?branch=devel" },
     { name = "pre-commit", marker = "extra == 'dev'" },
     { name = "pyccel", marker = "sys_platform != 'emscripten'", specifier = ">2.0" },
@@ -3538,10 +3535,11 @@ wheels = [
 [[package]]
 name = "plasma-params"
 version = "0.2.0"
-source = { git = "https://github.com/max-models/plasma-params?branch=max%2Fs18-sampler#fa3d937e2e0da5772a4aae2d86a7f1a5a68c77cc" }
+source = { git = "https://github.com/max-models/plasma-params?branch=devel#691aa061a89ffe8b9f4dc5a1e5f75cfa4d596553" }
 dependencies = [
     { name = "astropy", version = "6.1.7", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "astropy", version = "8.0.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "jsonschema" },
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*'" },
     { name = "numpy", version = "2.5.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
