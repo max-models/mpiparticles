@@ -136,6 +136,28 @@ def _checked_leavers(
     return masks, problem
 
 
+def _raise_mask_problem(
+    decomposition: Decomposition, width: int, dtype: object, problem: str
+) -> None:
+    """Raise ``problem`` on every rank through the exchange's error reduction.
+
+    An out-of-range destination trips `mpiarray.migrate`'s own input check, which
+    is shared across the ranks (the flag with neighbours, a negative count on the
+    all-rank path), so the ranks without the bad mask raise instead of waiting.
+    """
+    try:
+        mpa.migrate(
+            xp.full(1, decomposition.size, dtype=xp.int64),
+            xp.zeros((1, width), dtype=dtype),
+            xp.zeros(1, dtype=xp.int64),
+            comm=decomposition.comm,
+            neighbours=getattr(decomposition, "neighbours", None),
+        )
+    except ValueError:
+        raise ValueError(problem) from None
+    raise RuntimeError("migrate accepted the invalid-mask sentinel")
+
+
 def _migrate(
     stores: tuple[ParticleStore, ...],
     decomposition: Decomposition,
@@ -157,36 +179,30 @@ def _migrate(
     nvel = max(s.nvel for s in stores)
     tagged = len(stores) > 1
     width = ndim + nvel + 1 + int(tagged)
-    leavings: list[Array] = []
-    if mask_problem is None:
-        leavings = [
-            _flagged(store, masks[index])
-            if masks is not None and masks[index] is not None
-            else _leavers(store, decomposition)
-            for index, store in enumerate(stores)
-        ]
-        destinations, packed, ids = [], [], []
-        for index, (store, leaving) in enumerate(zip(stores, leavings, strict=True)):
-            if not leaving.size:
-                continue
-            destinations.append(
-                xp.asarray(
-                    decomposition.owners(store.positions[:, leaving]), dtype=xp.int64
-                )
+    if mask_problem is not None:
+        _raise_mask_problem(decomposition, width, dtype, mask_problem)
+    leavings = [
+        _flagged(store, masks[index])
+        if masks is not None and masks[index] is not None
+        else _leavers(store, decomposition)
+        for index, store in enumerate(stores)
+    ]
+    destinations, packed, ids = [], [], []
+    for index, (store, leaving) in enumerate(zip(stores, leavings, strict=True)):
+        if not leaving.size:
+            continue
+        destinations.append(
+            xp.asarray(
+                decomposition.owners(store.positions[:, leaving]), dtype=xp.int64
             )
-            packed.append(_pack(store, leaving, nvel, float(index) if tagged else None))
-            ids.append(store.ids[leaving])
-        if packed:
-            destinations = xp.concatenate(destinations)
-            packed = xp.ascontiguousarray(xp.concatenate(packed, axis=0))
-            ids = xp.concatenate(ids)
-        else:
-            destinations = xp.zeros(0, dtype=xp.int64)
-            packed = xp.zeros((0, width), dtype=dtype)
-            ids = xp.zeros(0, dtype=xp.int64)
+        )
+        packed.append(_pack(store, leaving, nvel, float(index) if tagged else None))
+        ids.append(store.ids[leaving])
+    if packed:
+        destinations = xp.concatenate(destinations)
+        packed = xp.ascontiguousarray(xp.concatenate(packed, axis=0))
+        ids = xp.concatenate(ids)
     else:
-        # the mask is invalid: take part in the exchange's error reduction so
-        # every rank raises, with nothing to send
         destinations = xp.zeros(0, dtype=xp.int64)
         packed = xp.zeros((0, width), dtype=dtype)
         ids = xp.zeros(0, dtype=xp.int64)
@@ -198,7 +214,6 @@ def _migrate(
             ids,
             comm=decomposition.comm,
             neighbours=getattr(decomposition, "neighbours", None),
-            error=mask_problem,
         )
     counts = []
     owner = xp.rint(arrived[:, -1]).astype(xp.int64) if tagged else None
