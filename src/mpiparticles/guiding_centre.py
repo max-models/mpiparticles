@@ -151,9 +151,16 @@ def guiding_centre_step(
     if positions.shape[1] == 0:
         return
     module = xp.get_array_module(positions)
-    dtype = positions.dtype
+    if positions.dtype == velocities.dtype and positions.dtype in (
+        module.float32,
+        module.float64,
+    ):
+        dtype = positions.dtype
+    else:
+        dtype = module.float64
     stored = _step_array(velocities, module, dtype)
-    here = tuple(_step_array(f, module, dtype) for f in fields(positions))
+    work = _step_array(positions, module, dtype)
+    here = tuple(_step_array(f, module, dtype) for f in fields(work))
     b_old = here[1]
     magnitude = module.sqrt(module.sum(b_old * b_old, axis=0))
     v_par = module.asarray(module.sum(stored * b_old, axis=0) / magnitude, dtype=dtype)
@@ -163,14 +170,16 @@ def guiding_centre_step(
     v_par += dt * accel
     # the drift: the midpoint rule for X with the new v_par, in the given field
     _rates(here, v_par, mu, charge, mass, module, drift, accel)
-    midpoint = positions + 0.5 * dt * drift[:ndim]
+    midpoint = work + 0.5 * dt * drift[:ndim]
     middle = tuple(_step_array(f, module, dtype) for f in fields(midpoint))
     _rates(middle, v_par, mu, charge, mass, module, drift, accel)
-    positions += dt * drift[:ndim]
-    b_new = _step_array(fields(positions)[1], module, dtype)
+    work += dt * drift[:ndim]
+    b_new = _step_array(fields(work)[1], module, dtype)
     velocity_kernel(stored, b_old, b_new, v_par, mu, float(mass))
     if stored is not velocities:
         velocities[...] = stored
+    if work is not positions:
+        positions[...] = work
 
 
 @sp.profile("mpiparticles.guiding_centre_push", tags=PROFILE_TAGS)
