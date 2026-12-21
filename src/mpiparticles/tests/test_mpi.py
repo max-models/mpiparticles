@@ -1,29 +1,25 @@
 """Run the MPI job under ``mpiexec -n 2``, ``-n 3`` and ``-n 4`` (skipped without MPI)."""
 
-import importlib.util
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from mpiparticles.tests._mpiexec import MISSING, mpiexec
+
 JOB = Path(__file__).with_name("_mpi_job.py")
 SRC = str(Path(__file__).resolve().parents[2])  # the package, also when not installed
-MPIEXEC = shutil.which("mpiexec") or shutil.which("mpirun")
 
 pytestmark = pytest.mark.skipif(
-    MPIEXEC is None or importlib.util.find_spec("mpi4py") is None,
+    MISSING,
     reason="needs mpiexec and mpi4py",
 )
 
 
 def run(size, *args):
-    command = [MPIEXEC, "-n", str(size)]
-    version = subprocess.run([MPIEXEC, "--version"], capture_output=True, text=True)
-    if "Open MPI" in version.stdout + version.stderr:
-        command.append("--oversubscribe")
+    command = mpiexec(size)
     command += [sys.executable, str(JOB), *args]
     path = os.pathsep.join(filter(None, [SRC, os.environ.get("PYTHONPATH")]))
     environment = {**os.environ, "PYTHONPATH": path}

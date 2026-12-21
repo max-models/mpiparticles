@@ -2,30 +2,26 @@
 
 from __future__ import annotations
 
-import importlib.util
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from mpiparticles.tests._mpiexec import MISSING, mpiexec
+
 JOB = Path(__file__).with_name("_device_mpi_job.py")
 SRC = str(Path(__file__).resolve().parents[2])
-MPIEXEC = shutil.which("mpiexec") or shutil.which("mpirun")
 
 pytestmark = pytest.mark.skipif(
-    MPIEXEC is None or importlib.util.find_spec("mpi4py") is None,
+    MISSING,
     reason="needs mpiexec and mpi4py",
 )
 
 
 def run(ndim: int):
-    command = [MPIEXEC, "-n", "2"]
-    version = subprocess.run([MPIEXEC, "--version"], capture_output=True, text=True)
-    if "Open MPI" in version.stdout + version.stderr:
-        command.append("--oversubscribe")
+    command = mpiexec(2)
     command += [sys.executable, "-X", "faulthandler", str(JOB), str(ndim)]
     path = os.pathsep.join(filter(None, [SRC, os.environ.get("PYTHONPATH")]))
     env = {

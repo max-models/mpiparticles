@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import importlib.util
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -24,6 +22,7 @@ from plasma_params import (
 from mpiparticles import MarkerLoad, sample_species
 from mpiparticles.loading import invert_profile
 from mpiparticles.sampling import quiet_start
+from mpiparticles.tests._mpiexec import MISSING, mpiexec
 from mpiparticles.tests.conftest import FakeComm
 
 
@@ -291,14 +290,10 @@ def test_edges_of_the_sampler():
 
 
 JOB = Path(__file__).with_name("_mpi_loading_job.py")
-MPIEXEC = shutil.which("mpiexec") or shutil.which("mpirun")
 
 
 def _run_job(ranks: int) -> str:
-    command = [MPIEXEC, "-n", str(ranks)]
-    version = subprocess.run([MPIEXEC, "--version"], capture_output=True, text=True)
-    if "Open MPI" in version.stdout + version.stderr:
-        command.append("--oversubscribe")
+    command = mpiexec(ranks)
     env = os.environ.copy()
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         env.update(OMPI_ALLOW_RUN_AS_ROOT="1", OMPI_ALLOW_RUN_AS_ROOT_CONFIRM="1")
@@ -317,7 +312,7 @@ def _run_job(ranks: int) -> str:
 
 
 @pytest.mark.skipif(
-    MPIEXEC is None or importlib.util.find_spec("mpi4py") is None,
+    MISSING,
     reason="needs mpiexec and mpi4py",
 )
 def test_the_same_seed_gives_the_same_markers_on_one_and_four_ranks():
