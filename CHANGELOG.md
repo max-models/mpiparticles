@@ -6,6 +6,12 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- The guiding-centre kernels (`guiding_centre_rates`, `guiding_centre_velocity`) take
+  float32 markers: Pyccel `TypeVar` versions, CUDA templates with float overloads in
+  `guiding_centre.cuh` (no double arithmetic in the float instances). `guiding_centre_step`
+  and `guiding_centre_push` keep float32 positions and velocities in place, converting only
+  the fields at the markers to the markers' dtype; picnic's `GuidingCentrePush` keeps
+  float32 stores without a float64 copy.
 - `compact_rows` host kernel (Pyccel, NumPy fallback): `ParticleStore.compact` moves the alive
   columns of each field in place, one row at a time, instead of `compact_by_mask`'s
   temporary arrays; 14.6 against 49.5 ms for 1.8M markers on one core.
