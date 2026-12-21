@@ -4,22 +4,30 @@ The Pyccel version (CPU) of the ``guiding_centre_rates`` kernel; ``guiding_centr
 next to this file is the CUDA version (GPU), with the same arguments. Loaded by
 `mpiparticles.kernels`; compiled with Pyccel with the block it imports
 (``guiding_centre_pyccel.py``, inlined).
+
+The marker arrays and the fields at the markers are float32 or float64 (one element type
+``S`` per call); the arithmetic is float64 either way.
 """
+
+from typing import TypeVar
 
 from mpiparticles.kernels.guiding_centre_pyccel import gc_rates
 
+# The markers' element type: float32 or float64, one compiled version each.
+S = TypeVar("S", "float32", "float64")
+
 
 def guiding_centre_rates(
-    e_field: "float[:,:]",
-    b_field: "float[:,:]",
-    grad_b: "float[:,:]",
-    curvature: "float[:,:]",
-    v_par: "float[:]",
-    mu: "float[:]",
+    e_field: "S[:,:]",  # noqa: F821
+    b_field: "S[:,:]",  # noqa: F821
+    grad_b: "S[:,:]",  # noqa: F821
+    curvature: "S[:,:]",  # noqa: F821
+    v_par: "S[:]",  # noqa: F821
+    mu: "S[:]",  # noqa: F821
     charge: float,
     mass: float,
-    drift: "float[:,:]",
-    accel: "float[:]",
+    drift: "S[:,:]",  # noqa: F821
+    accel: "S[:]",  # noqa: F821
 ) -> None:
     """Write ``dX/dt`` into ``drift`` ``(3, N)`` and ``dv_par/dt`` into ``accel`` ``(N,)``.
 
@@ -32,20 +40,20 @@ def guiding_centre_rates(
     # fmt: on
     for marker in range(num_markers):
         dx, dy, dz, dv = gc_rates(
-            e_field[0, marker],
-            e_field[1, marker],
-            e_field[2, marker],
-            b_field[0, marker],
-            b_field[1, marker],
-            b_field[2, marker],
-            grad_b[0, marker],
-            grad_b[1, marker],
-            grad_b[2, marker],
-            curvature[0, marker],
-            curvature[1, marker],
-            curvature[2, marker],
-            v_par[marker],
-            mu[marker],
+            float(e_field[0, marker]),
+            float(e_field[1, marker]),
+            float(e_field[2, marker]),
+            float(b_field[0, marker]),
+            float(b_field[1, marker]),
+            float(b_field[2, marker]),
+            float(grad_b[0, marker]),
+            float(grad_b[1, marker]),
+            float(grad_b[2, marker]),
+            float(curvature[0, marker]),
+            float(curvature[1, marker]),
+            float(curvature[2, marker]),
+            float(v_par[marker]),
+            float(mu[marker]),
             charge,
             mass,
         )
