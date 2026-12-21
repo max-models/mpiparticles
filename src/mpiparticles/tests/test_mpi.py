@@ -38,3 +38,10 @@ def test_migration_job(size, args):
     result = run(size, *args)
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"OK size={size}" in result.stdout
+
+
+@pytest.mark.parametrize("size", [2, 3, 4])
+def test_bad_dtype_job(size):
+    result = run(size, "bad-dtype")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"OK size={size}" in result.stdout

@@ -85,12 +85,12 @@ def _place_arrivals(
 
 def _id_width(dtype: Any) -> int:
     """Return how many float columns carry an int64 id (1 for float64, 2 for float32)."""
-    itemsize = np.dtype(dtype).itemsize
-    if itemsize == 8:
+    resolved = np.dtype(dtype)
+    if resolved.kind == "f" and resolved.itemsize == 8:
         return 1
-    if itemsize == 4:
+    if resolved.kind == "f" and resolved.itemsize == 4:
         return 2
-    raise ValueError(f"migrate needs float32 or float64 markers, got {dtype}")
+    raise ValueError(f"migrate needs float32 or float64 markers, got {resolved}")
 
 
 def _ids_from_rows(rows: Array, dtype: Any) -> Array:
@@ -144,24 +144,6 @@ def _pack_into(
             xp.take(words, index + 1, out=columns[row + 1].view(xp.int32)[start:end])
 
 
-def _pack(
-    store: ParticleStore,
-    leaving: Array,
-    nvel: int,
-    tag: float | None,
-    ids: Array | None = None,
-) -> Array:
-    """Return the rows ``(position, velocity padded to nvel, weight[, tag][, id bits])``.
-
-    ``ids`` is the store's id array (or ``None`` for no id columns).
-    """
-    id_width = 0 if ids is None else _id_width(store.dtype)
-    width = store.ndim + nvel + 1 + int(tag is not None) + id_width
-    columns = xp.empty((width, int(leaving.size)), dtype=store.dtype)
-    _pack_into(columns, 0, store, leaving, nvel, tag, ids)
-    return columns.T
-
-
 def _unpack(store: ParticleStore, rows: Array, nvel: int) -> Array:
     """Return the columns ``(position, velocity, weight)`` of ``store`` from padded rows."""
     ndim = store.ndim
@@ -180,14 +162,16 @@ def _migrate(
     """Migrate ``stores`` in one exchange; per store (sent, received)."""
     if leavers is not None and len(leavers) != len(stores):
         raise ValueError(f"leavers has {len(leavers)} entries for {len(stores)} stores")
-    if decomposition.size == 1 or not stores:
-        return [(0, 0)] * len(stores)
+    if not stores:
+        return []
     ndim, dtype = stores[0].ndim, stores[0].dtype
     if any(s.ndim != ndim or s.dtype != dtype for s in stores):
         raise ValueError("the stores of one migration need the same ndim and dtype")
+    id_width = _id_width(dtype)
+    if decomposition.size == 1:
+        return [(0, 0)] * len(stores)
     nvel = max(s.nvel for s in stores)
     tagged = len(stores) > 1
-    id_width = _id_width(dtype)
     width = ndim + nvel + 1 + int(tagged) + id_width
     owner_column = ndim + nvel + 1
     leavings = [
@@ -253,10 +237,12 @@ def migrate(
     with nothing to send (it still takes part in the exchange). Only the leavers
     travel: the cheap ``owned_mask`` test finds them, ``owners`` is evaluated
     for them alone, and they are sent with :func:`mpiarray.migrate` (to the
-    decomposition's ``neighbours`` only, when it has them) as two
-    arrays, one float matrix with a row ``(position, velocity, weight)`` per
-    marker and the ids as a separate int64 array, so ids are never cast to float
-    and stay exact above ``2**53``. The arrivals, with their ids kept, take the
+    decomposition's ``neighbours`` only, when it has them) as one float matrix
+    with a row ``(position, velocity, weight)`` per marker and the ids in its
+    last column (two columns for float32 markers) as their raw int64 bits, so
+    ids are never cast to float values and stay exact above ``2**53``. The
+    markers must be float32 or float64; another dtype raises :class:`ValueError`
+    naming it before the exchange. The arrivals, with their ids kept, take the
     rows of the leavers; arrivals beyond that are appended, and leaver rows
     left without an arrival are marked dead (the next
     :meth:`~ParticleStore.compact` drops them). So a steady exchange adds no
@@ -264,9 +250,9 @@ def migrate(
     the number of markers that move, not with the store; a row number taken
     before the call may hold another marker after it.
 
-    With one rank (a serial run) nothing is exchanged and no MPI call is made.
-    Several stores (the species of a model) go in one exchange with
-    :func:`migrate_all`.
+    With one rank (a serial run) nothing is exchanged and no MPI call is made,
+    but the stores are still checked. Several stores (the species of a model)
+    go in one exchange with :func:`migrate_all`.
 
     Parameters
     ----------

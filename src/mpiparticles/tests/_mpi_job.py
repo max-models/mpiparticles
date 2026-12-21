@@ -78,7 +78,29 @@ def check_state(store, deco, expected_ids):
     assert np.array_equal(host(store.active_velocities()), velocity_of(mine))
 
 
+def bad_dtype_job() -> None:
+    """Unsupported marker dtypes raise before the exchange, not only on one rank."""
+    deco = BoxDecomposition(COMM, [0.0, 0.0], [1.0, 1.0], PROC_SIZES)
+    for dtype in (np.float16, np.int64, np.complex64):
+        store = ParticleStore(2, 3, dtype=dtype)
+        for single in (True, False):
+            try:
+                if single:
+                    migrate(store, deco)
+                else:
+                    mpiparticles.migrate_all([store], deco)
+            except ValueError as error:
+                assert "float32 or float64" in str(error), error
+            else:
+                raise AssertionError(f"migrate accepted {dtype}")
+    if RANK == 0:
+        print(f"OK size={SIZE} bad-dtype")
+
+
 def main() -> None:
+    if "bad-dtype" in sys.argv[1:]:
+        bad_dtype_job()
+        return
     big = "big" in sys.argv[1:]
     deco = BoxDecomposition(COMM, [0.0, 0.0], [1.0, 1.0], PROC_SIZES)
     assert isinstance(deco, mpiparticles.Decomposition)

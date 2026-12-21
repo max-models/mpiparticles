@@ -68,8 +68,8 @@ counts = migrate_all([electrons, ions], decomposition)  # [(sent, received), ...
 
 A model with several species migrates them all in one collective: the ranks wait for the
 slowest one once per step instead of once per species. The stores need the same `ndim` and dtype;
-their velocity counts may differ (the rows are padded to the largest), and a last column says which
-store a row belongs to. Every rank passes its stores in the same order.
+their velocity counts may differ (the rows are padded to the largest), and a tag column (before
+the id columns) says which store a row belongs to. Every rank passes its stores in the same order.
 
 `keep_owned(store, decomposition)` is not collective: it drops the markers this rank does not own,
 for markers that every rank loaded from the same global description.
