@@ -58,9 +58,13 @@ def _place_arrivals(
     received = int(arrived_ids.shape[0])
     columns = arrived.T
     filled = min(count, received)
+    if received:
+        # the arrivals were validated when they were sent: write them without
+        # checking the rows on the host, and advance the id counter once
+        store.id_allocator.advance_past(arrived_ids)
     if filled:
         rows = leaving[:filled]
-        store.replace_rows(
+        store._write_rows(
             rows,
             columns[:ndim, :filled],
             columns[ndim : ndim + nvel, :filled],
@@ -73,11 +77,11 @@ def _place_arrivals(
         store.deactivate(mask)
     if received > filled:
         extra = columns[:, filled:]
-        store.add(
+        store._append_rows(
             extra[:ndim],
             extra[ndim : ndim + nvel],
             extra[ndim + nvel],
-            ids=arrived_ids[filled:],
+            arrived_ids[filled:],
         )
 
 

@@ -311,15 +311,37 @@ class ParticleStore:
                 raise ValueError(f"ids must be {count} integers, got {new_ids.shape}")
             new_ids = new_ids.astype(xp.int64)
             self._allocator.advance_past(new_ids)
+        self._append_rows(positions, velocities, weights, new_ids)
+        return new_ids
+
+    def _append_rows(
+        self,
+        positions: Array,
+        velocities: Array,
+        weights: Array,
+        ids: Array,
+    ) -> None:
+        """Append already-validated rows without touching the id allocator."""
+        count = int(positions.shape[1])
         self.reserve(self._length + count)
         rows = slice(self._length, self._length + count)
+        self._write_rows(rows, positions, velocities, weights, ids)
+        self._length += count
+
+    def _write_rows(
+        self,
+        rows: Any,
+        positions: Array,
+        velocities: Array,
+        weights: Array,
+        ids: Array,
+    ) -> None:
+        """Write already-validated alive marker data into existing ``rows``."""
         self._positions[:, rows] = positions
         self._velocities[:, rows] = velocities
         self._weights[rows] = weights
         self._alive[rows] = True
-        self._ids[rows] = new_ids
-        self._length += count
-        return new_ids
+        self._ids[rows] = ids
 
     def replace_rows(
         self,
@@ -377,11 +399,7 @@ class ParticleStore:
             raise ValueError(f"rows must be below length {self._length}")
         ids = ids.astype(xp.int64)
         self._allocator.advance_past(ids)
-        self._positions[:, rows] = positions
-        self._velocities[:, rows] = velocities
-        self._weights[rows] = weights
-        self._alive[rows] = True
-        self._ids[rows] = ids
+        self._write_rows(rows, positions, velocities, weights, ids)
 
     def deactivate(self, mask: Array) -> None:
         """Mark markers as dead; ``mask`` is a bool array over ``[:length]``.

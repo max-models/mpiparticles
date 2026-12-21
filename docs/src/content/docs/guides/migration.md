@@ -58,6 +58,13 @@ It returns the number of markers sent and received by this rank. With one rank i
 and makes no MPI call. Because new markers are appended, the storage may grow; take views again
 afterwards.
 
+With `leavers=mask` (a bool array over the stored rows, as the push kernels write), the migration
+takes the rows to send from the mask instead of testing every marker with `owned_mask`; dead
+markers are never sent, whatever the mask says. On CuPy arrays the leaver indices, the packed rows,
+the destination permutation and the placing of the arrivals stay on the device; only the per-rank
+counts and the scalar id counter update reach the host (see `mpiarray.migrate` for the MPI buffer
+handling).
+
 ### Several stores in one exchange
 
 ```python
