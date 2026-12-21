@@ -253,20 +253,6 @@ class ParticleStore:
         with sp.region("mpiparticles.reserve", tags=PROFILE_TAGS):
             self._resize(max(int(n), math.ceil(GROWTH * capacity)))
 
-    def _append_rows(
-        self,
-        positions: Array,
-        velocities: Array,
-        weights: Array,
-        ids: Array,
-    ) -> None:
-        """Append already-validated rows without touching the id allocator."""
-        count = int(positions.shape[1])
-        self.reserve(self._length + count)
-        rows = slice(self._length, self._length + count)
-        self._write_rows(rows, positions, velocities, weights, ids)
-        self._length += count
-
     def _write_rows(
         self,
         rows: Any,
@@ -281,6 +267,20 @@ class ParticleStore:
         self._weights[rows] = weights
         self._alive[rows] = True
         self._ids[rows] = ids
+
+    def _append_rows(
+        self,
+        positions: Array,
+        velocities: Array,
+        weights: Array,
+        ids: Array,
+    ) -> None:
+        """Append already-validated rows without touching the id allocator."""
+        count = int(positions.shape[1])
+        self.reserve(self._length + count)
+        rows = slice(self._length, self._length + count)
+        self._write_rows(rows, positions, velocities, weights, ids)
+        self._length += count
 
     # -- adding and removing --------------------------------------------------
 
