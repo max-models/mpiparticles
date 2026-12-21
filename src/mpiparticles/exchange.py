@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any
 
 import cunumpy as xp
 import mpiarray as mpa
@@ -27,9 +28,8 @@ def _leavers(
     return leaving + start if start else leaving
 
 
-@sp.profile("mpiparticles.migrate.flagged", tags=PROFILE_TAGS)
-def _flagged(store: ParticleStore, mask: Array) -> Array:
-    """Return the indices of the alive markers a push flagged as leaving this rank."""
+def _checked_mask(store: ParticleStore, mask: Array) -> Array:
+    """Return ``mask`` as a backend bool array over the store, or raise."""
     end = store.length
     mask = xp.asarray(mask)
     if mask.shape != (end,) or mask.dtype.kind != "b":
@@ -37,7 +37,14 @@ def _flagged(store: ParticleStore, mask: Array) -> Array:
             f"a leaver mask must be {end} bools (the store's length), got "
             f"{mask.shape}, {mask.dtype}"
         )
-    return xp.nonzero(store.alive[:end] & mask)[0]
+    return mask
+
+
+@sp.profile("mpiparticles.migrate.flagged", tags=PROFILE_TAGS)
+def _flagged(store: ParticleStore, mask: Array) -> Array:
+    """Return the indices of the alive markers a push flagged as leaving this rank."""
+    mask = _checked_mask(store, mask)
+    return xp.nonzero(store.alive[: store.length] & mask)[0]
 
 
 @sp.profile("mpiparticles.migrate.place", tags=PROFILE_TAGS)
@@ -58,9 +65,13 @@ def _place_arrivals(
     received = int(arrived_ids.shape[0])
     columns = arrived.T
     filled = min(count, received)
+    if received:
+        # the arrivals were validated when they were sent: write them without
+        # checking the rows on the host, and advance the id counter once
+        store.id_allocator.advance_past(arrived_ids)
     if filled:
         rows = leaving[:filled]
-        store.replace_rows(
+        store._write_rows(
             rows,
             columns[:ndim, :filled],
             columns[ndim : ndim + nvel, :filled],
@@ -73,11 +84,11 @@ def _place_arrivals(
         store.deactivate(mask)
     if received > filled:
         extra = columns[:, filled:]
-        store.add(
+        store._append_rows(
             extra[:ndim],
             extra[ndim : ndim + nvel],
             extra[ndim + nvel],
-            ids=arrived_ids[filled:],
+            arrived_ids[filled:],
         )
 
 
@@ -103,15 +114,65 @@ def _unpack(store: ParticleStore, rows: Array, nvel: int) -> Array:
     )
 
 
+def _checked_leavers(
+    stores: tuple[ParticleStore, ...],
+    leavers: Sequence[Array | None] | None,
+) -> tuple[list[Array | None] | None, str | None]:
+    """Return the backend masks of ``leavers`` and what is wrong with them, if anything."""
+    masks: list[Array | None] | None = None
+    problem: str | None = None
+    if leavers is not None:
+        masks = [None] * len(stores)
+        if len(leavers) != len(stores):
+            problem = f"leavers has {len(leavers)} entries for {len(stores)} stores"
+        else:
+            for index, (store, mask) in enumerate(zip(stores, leavers, strict=True)):
+                if mask is None:
+                    continue
+                try:
+                    masks[index] = _checked_mask(store, mask)
+                except ValueError as error:
+                    if problem is None:
+                        problem = str(error)
+    return masks, problem
+
+
+def _raise_mask_problem(
+    decomposition: Decomposition, width: int, dtype: Any, problem: str
+) -> None:
+    """Raise ``problem`` on every rank through the exchange's error reduction.
+
+    An out-of-range destination trips `mpiarray.migrate`'s own input check, which
+    is shared across the ranks (the flag with neighbours, a negative count on the
+    all-rank path), so the ranks without the bad mask raise instead of waiting.
+    """
+    try:
+        mpa.migrate(
+            xp.full(1, decomposition.size, dtype=xp.int64),
+            xp.zeros((1, width), dtype=dtype),
+            xp.zeros(1, dtype=xp.int64),
+            comm=decomposition.comm,
+            neighbours=getattr(decomposition, "neighbours", None),
+        )
+    except ValueError:
+        raise ValueError(problem) from None
+    raise RuntimeError("migrate accepted the invalid-mask sentinel")
+
+
 def _migrate(
     stores: tuple[ParticleStore, ...],
     decomposition: Decomposition,
     leavers: Sequence[Array | None] | None = None,
 ) -> list[tuple[int, int]]:
     """Migrate ``stores`` in one exchange; per store (sent, received)."""
-    if leavers is not None and len(leavers) != len(stores):
-        raise ValueError(f"leavers has {len(leavers)} entries for {len(stores)} stores")
-    if decomposition.size == 1 or not stores:
+    masks, mask_problem = _checked_leavers(stores, leavers)
+    if not stores:
+        if mask_problem is not None:
+            raise ValueError(mask_problem)
+        return []
+    if decomposition.size == 1:
+        if mask_problem is not None:
+            raise ValueError(mask_problem)
         return [(0, 0)] * len(stores)
     ndim, dtype = stores[0].ndim, stores[0].dtype
     if any(s.ndim != ndim or s.dtype != dtype for s in stores):
@@ -119,9 +180,11 @@ def _migrate(
     nvel = max(s.nvel for s in stores)
     tagged = len(stores) > 1
     width = ndim + nvel + 1 + int(tagged)
+    if mask_problem is not None:
+        _raise_mask_problem(decomposition, width, dtype, mask_problem)
     leavings = [
-        _flagged(store, leavers[index])
-        if leavers is not None and leavers[index] is not None
+        _flagged(store, masks[index])
+        if masks is not None and masks[index] is not None
         else _leavers(store, decomposition)
         for index, store in enumerate(stores)
     ]
@@ -205,7 +268,9 @@ def migrate(
         left outside this rank's block (the leaver flag of a push kernel):
         the migration then takes the leaver rows from the mask instead of testing
         every marker against the decomposition. Dead markers are never sent,
-        whatever the mask says. Default: test with ``decomposition.owned_mask``.
+        whatever the mask says. A mask of the wrong shape or dtype (or a wrong
+        number of masks in :func:`migrate_all`) raises on every rank of a
+        multi-rank decomposition. Default: test with ``decomposition.owned_mask``.
 
     Returns
     -------
