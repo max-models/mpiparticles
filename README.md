@@ -53,9 +53,9 @@ mpiexec -n 4 python example.py   # with proc_sizes=[2, 2]; or just: python examp
   of the decomposition.
 - **`Decomposition`** is a protocol (`comm`, `rank`, `size`, `owners`,
   `owned_mask`); `BoxDecomposition` is a small reference implementation.
-- **`migrate`** sends only the leavers, ids as int64 (exact above 2^53),
-  and appends the arrivals. `keep_owned`, `global_count` and
-  `gather_columns` are the companions.
+- **`migrate`** sends only the leavers, with the ids as raw int64 bits in
+  the rows (exact above 2^53, one `Alltoallv`), and appends the arrivals.
+  `keep_owned`, `global_count` and `gather_columns` are the companions.
 - **`velocity_moments`** sums the velocity moments of every order over
   the markers of all ranks (`moment_indices` gives their order,
   `moment_values` the per-marker products for a deposit on a grid), and

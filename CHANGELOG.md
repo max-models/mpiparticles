@@ -54,6 +54,12 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   method cards of the sources). Tutorial "Loading markers".
 
 ### Changed
+- `migrate` and `migrate_all` send one float matrix per exchange: the markers' ids ride in its
+  last column (two for float32 markers) as their raw int64 bits, so one `Alltoallv` (or
+  `Neighbor_alltoallv`) carries floats and ids instead of two, and ids stay exact above
+  `2**53`. Packing fills one output matrix directly (`xp.take` per field and store) instead of
+  fancy-index, concatenate and transpose copies; on the laptop's 8 ranks of `vp1d_strong`
+  `mpiparticles.migrate`'s own time fell from 2.1 to 1.7 ms per step.
 - `as_generator(None)` returns the shared process generator of cunumpy's
   `random_streams` instead of a fresh generator seeded by the operating system, so that
   `random_streams.seed(seed, rank)` reproduces the draws of sources created without a seed.

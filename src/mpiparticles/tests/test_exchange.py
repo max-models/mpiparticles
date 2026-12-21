@@ -7,7 +7,13 @@ import numpy as np
 import pytest
 
 from mpiparticles import BoxDecomposition, IdAllocator, ParticleStore, migrate_all
-from mpiparticles.exchange import _flagged, _pack, _place_arrivals, _unpack
+from mpiparticles.exchange import (
+    _flagged,
+    _ids_from_rows,
+    _pack,
+    _place_arrivals,
+    _unpack,
+)
 
 
 def host(array):
@@ -173,6 +179,26 @@ def test_untagged_rows_of_full_width_are_unpacked_as_they_are():
     store = make_store(3)
     rows = _pack(store, xp.asarray(np.array([0, 2], dtype=np.int64)), 1, None)
     assert _unpack(store, rows, 1) is rows
+
+
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_ids_ride_in_the_float_rows_as_exact_bits(dtype):
+    ids = np.array([0, 1, 2**53 + 1, 2**60 + 7, 2**63 - 1], dtype=np.int64)
+    store = ParticleStore(1, 1, dtype=dtype)
+    store.add(xp.zeros((1, 5)), xp.zeros((1, 5)), ids=xp.asarray(ids))
+    leaving = xp.asarray(np.arange(5, dtype=np.int64))
+    rows = _pack(store, leaving, 1, None, store.ids)
+    width = 1 + 1 + 1 + (1 if dtype is np.float64 else 2)
+    assert rows.shape == (5, width) and rows.dtype == np.dtype(dtype)
+    assert host(_ids_from_rows(rows, dtype)).tolist() == ids.tolist()
+    assert _unpack(store, rows, 1).shape == (5, 3)
+
+
+def test_migration_refuses_dtypes_that_cannot_carry_an_int64_id():
+    store = ParticleStore(1, 1, dtype=np.float16)
+    store.add(xp.zeros((1, 1)), xp.zeros((1, 1)))
+    with pytest.raises(ValueError, match="float32 or float64"):
+        _pack(store, xp.asarray([0], dtype=xp.int64), 1, None, store.ids)
 
 
 def test_a_leaver_mask_flags_only_alive_rows():

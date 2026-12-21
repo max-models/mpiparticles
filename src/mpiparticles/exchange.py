@@ -6,6 +6,7 @@ from collections.abc import Sequence
 
 import cunumpy as xp
 import mpiarray as mpa
+import numpy as np
 import scope_profiler as sp
 
 from mpiparticles._profiling import PROFILE_TAGS
@@ -81,23 +82,90 @@ def _place_arrivals(
         )
 
 
-def _pack(store: ParticleStore, leaving: Array, nvel: int, tag: float | None) -> Array:
-    """Return the rows ``(position, velocity padded to nvel, weight[, tag])`` of ``leaving``."""
-    columns = [store.positions[:, leaving], store.velocities[:, leaving]]
+def _id_width(dtype: object) -> int:
+    """Return how many float columns carry an int64 id (1 for float64, 2 for float32)."""
+    itemsize = np.dtype(dtype).itemsize
+    if itemsize == 8:
+        return 1
+    if itemsize == 4:
+        return 2
+    raise ValueError(f"migrate needs float32 or float64 markers, got {dtype}")
+
+
+def _ids_from_rows(rows: Array, dtype: object) -> Array:
+    """Return the int64 ids from the last column (or two for float32) of ``rows``."""
+    if _id_width(dtype) == 1:
+        return rows[:, -1].copy().view(xp.int64)
+    words = xp.ascontiguousarray(rows[:, -2:]).view(xp.int32)
+    return xp.ascontiguousarray(words).view(xp.int64).reshape(-1)
+
+
+def _pack_into(
+    columns: Array,
+    start: int,
+    store: ParticleStore,
+    leaving: Array,
+    nvel: int,
+    tag: float | None,
+    ids: Array | None = None,
+) -> None:
+    """Write ``store``'s leavers into ``columns`` (``(width, total)``) from ``start``.
+
+    ``ids`` is the store's id array (not gathered) or ``None``; with it the
+    rows end in the raw id bits, so one float matrix carries markers and ids.
+    Each field is gathered directly from its component row into the output:
+    one copy instead of fancy-index, concatenate and transpose copies.
+    """
+    end = start + int(leaving.size)
+    row = 0
+    for dim in range(store.ndim):
+        xp.take(store.positions[dim], leaving, out=columns[row, start:end])
+        row += 1
+    for dim in range(store.nvel):
+        xp.take(store.velocities[dim], leaving, out=columns[row, start:end])
+        row += 1
     pad = nvel - store.nvel
     if pad:
-        columns.append(xp.zeros((pad, int(leaving.size)), dtype=store.dtype))
-    columns.append(store.weights[leaving][None, :])
+        columns[row : row + pad, start:end] = 0.0
+        row += pad
+    xp.take(store.weights, leaving, out=columns[row, start:end])
+    row += 1
     if tag is not None:
-        columns.append(xp.full((1, int(leaving.size)), tag, dtype=store.dtype))
-    return xp.concatenate(columns, axis=0).T
+        columns[row, start:end] = tag
+        row += 1
+    if ids is not None:
+        if _id_width(store.dtype) == 1:
+            xp.take(ids, leaving, out=columns[row].view(xp.int64)[start:end])
+        else:
+            words = ids.view(xp.int32)
+            index = leaving * 2
+            xp.take(words, index, out=columns[row].view(xp.int32)[start:end])
+            xp.take(words, index + 1, out=columns[row + 1].view(xp.int32)[start:end])
+
+
+def _pack(
+    store: ParticleStore,
+    leaving: Array,
+    nvel: int,
+    tag: float | None,
+    ids: Array | None = None,
+) -> Array:
+    """Return the rows ``(position, velocity padded to nvel, weight[, tag][, id bits])``.
+
+    ``ids`` is the store's id array (or ``None`` for no id columns).
+    """
+    id_width = 0 if ids is None else _id_width(store.dtype)
+    width = store.ndim + nvel + 1 + int(tag is not None) + id_width
+    columns = xp.empty((width, int(leaving.size)), dtype=store.dtype)
+    _pack_into(columns, 0, store, leaving, nvel, tag, ids)
+    return columns.T
 
 
 def _unpack(store: ParticleStore, rows: Array, nvel: int) -> Array:
     """Return the columns ``(position, velocity, weight)`` of ``store`` from padded rows."""
     ndim = store.ndim
-    if store.nvel == nvel and rows.shape[1] == ndim + nvel + 1:
-        return rows
+    if store.nvel == nvel:
+        return rows if rows.shape[1] == ndim + nvel + 1 else rows[:, : ndim + nvel + 1]
     return xp.concatenate(
         [rows[:, : ndim + store.nvel], rows[:, ndim + nvel : ndim + nvel + 1]], axis=1
     )
@@ -118,43 +186,48 @@ def _migrate(
         raise ValueError("the stores of one migration need the same ndim and dtype")
     nvel = max(s.nvel for s in stores)
     tagged = len(stores) > 1
-    width = ndim + nvel + 1 + int(tagged)
+    id_width = _id_width(dtype)
+    width = ndim + nvel + 1 + int(tagged) + id_width
+    owner_column = ndim + nvel + 1
     leavings = [
         _flagged(store, leavers[index])
         if leavers is not None and leavers[index] is not None
         else _leavers(store, decomposition)
         for index, store in enumerate(stores)
     ]
-    destinations, packed, ids = [], [], []
+    total_markers = sum(int(leaving.size) for leaving in leavings)
+    destinations = xp.empty(total_markers, dtype=xp.int64)
+    columns = xp.empty((width, total_markers), dtype=dtype)
+    start = 0
     for index, (store, leaving) in enumerate(zip(stores, leavings, strict=True)):
         if not leaving.size:
             continue
-        destinations.append(
-            xp.asarray(
-                decomposition.owners(store.positions[:, leaving]), dtype=xp.int64
-            )
+        end = start + int(leaving.size)
+        destinations[start:end] = xp.asarray(
+            decomposition.owners(store.positions[:, leaving]), dtype=xp.int64
         )
-        packed.append(_pack(store, leaving, nvel, float(index) if tagged else None))
-        ids.append(store.ids[leaving])
-    if packed:
-        destinations = xp.concatenate(destinations)
-        packed = xp.ascontiguousarray(xp.concatenate(packed, axis=0))
-        ids = xp.concatenate(ids)
-    else:
-        destinations = xp.zeros(0, dtype=xp.int64)
-        packed = xp.zeros((0, width), dtype=dtype)
-        ids = xp.zeros(0, dtype=xp.int64)
+        _pack_into(
+            columns,
+            start,
+            store,
+            leaving,
+            nvel,
+            float(index) if tagged else None,
+            store.ids,
+        )
+        start = end
+    packed = columns.T if total_markers else xp.zeros((0, width), dtype=dtype)
     # the collective: its time includes the wait for the slowest rank
     with sp.region("mpiparticles.migrate.exchange", tags=PROFILE_TAGS):
-        arrived, arrived_ids = mpa.migrate(
+        (arrived,) = mpa.migrate(
             destinations,
             packed,
-            ids,
             comm=decomposition.comm,
             neighbours=getattr(decomposition, "neighbours", None),
         )
+    arrived_ids = _ids_from_rows(arrived, dtype)
     counts = []
-    owner = xp.rint(arrived[:, -1]).astype(xp.int64) if tagged else None
+    owner = xp.rint(arrived[:, owner_column]).astype(xp.int64) if tagged else None
     for index, (store, leaving) in enumerate(zip(stores, leavings, strict=True)):
         if tagged:
             mine = xp.nonzero(owner == index)[0]

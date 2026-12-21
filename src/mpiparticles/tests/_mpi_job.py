@@ -115,14 +115,14 @@ def main() -> None:
     finally:
         mpiarray.migrate = original
 
-    # only the leavers were sent, as float rows plus an int64 id array
+    # only the leavers were sent, in one float matrix whose last column holds the id bits
     assert sent == expected_leavers, (sent, expected_leavers)
     assert len(traffic) == 1
     rows, arrays, destinations = traffic[0]
     assert rows == sent
     assert sent < length_before or length_before == 0
-    assert arrays[0][0] == (sent, 2 + 3 + 1) and arrays[0][1] == np.float64
-    assert arrays[1][0] == (sent,) and arrays[1][1] == np.int64
+    assert len(arrays) == 1
+    assert arrays[0][0] == (sent, 2 + 3 + 1 + 1) and arrays[0][1] == np.float64
     assert len(destinations) == sent and destinations.max(initial=0) < SIZE
     total_sent = COMM.allreduce(sent)
     assert total_sent == COMM.allreduce(received) and total_sent > 0
@@ -153,6 +153,41 @@ def main() -> None:
     check_state(flagged, deco, flagged_ids)
     total_flagged = COMM.allreduce(sent)
     assert total_flagged == COMM.allreduce(received) and total_flagged > 0
+
+    # float32 markers: the id bits take two float32 columns and stay exact
+    first = (2**60 // SIZE) * SIZE + RANK
+    narrow = ParticleStore(
+        2,
+        3,
+        capacity=8,
+        dtype=np.float32,
+        id_allocator=IdAllocator(RANK, SIZE, next_id=first),
+    )
+    rng = np.random.default_rng(300 + RANK)
+    low, high = deco.bounds()
+    own = rng.uniform(low, high, size=(40, 2)).T
+    anywhere = rng.uniform(0.0, 1.0, size=(2, 10))
+    narrow_ids = narrow.add(
+        xp.asarray(np.concatenate([own, anywhere], axis=1).astype(np.float32)),
+        xp.zeros((3, 50), dtype=np.float32),
+    )
+    narrow.weights[:50] = xp.asarray(weight_of(host(narrow_ids)).astype(np.float32))
+    narrow_expected = set(gather_columns(narrow.active_ids(), COMM, root=None).tolist())
+    sent, received = migrate(narrow, deco)
+    assert COMM.allreduce(sent) == COMM.allreduce(received) and COMM.allreduce(sent) > 0
+    assert global_count(narrow, COMM) == len(narrow_expected)
+    assert (
+        set(gather_columns(narrow.active_ids(), COMM, root=None).tolist())
+        == narrow_expected
+    )
+    narrow_alive = narrow.alive[: narrow.length]
+    assert bool(
+        xp.all(~narrow_alive | deco.owned_mask(narrow.positions[:, : narrow.length]))
+    )
+    assert np.array_equal(
+        host(narrow.active_weights()),
+        weight_of(host(narrow.active_ids())).astype(np.float32),
+    )
 
     # push markers around a periodic box for a while and migrate each step
     deco = BoxDecomposition(COMM, [0.0, 0.0], [1.0, 1.0], PROC_SIZES, periodic=True)
