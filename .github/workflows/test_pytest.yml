@@ -17,11 +17,17 @@ env:
 
 jobs:
   pytest:
+    name: pytest (${{ matrix.python-version }}${{ matrix.mpi && ', MPI' || '' }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.10", "3.11", "3.12", "3.13"]
+        mpi: [false]
+        # the tests that launch mpiexec are skipped without mpi4py
+        include:
+          - python-version: "3.13"
+            mpi: true
 
     steps:
       - name: Checkout code
@@ -33,8 +39,12 @@ jobs:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
 
+      - name: Install MPI
+        if: matrix.mpi
+        run: sudo apt-get update && sudo apt-get install -y libopenmpi-dev openmpi-bin
+
       - name: Install project
-        run: uv sync --extra test
+        run: uv sync --extra test ${{ matrix.mpi && '--extra mpi' || '' }}
 
       - name: Run tests with coverage
         run: uv run pytest --cov --cov-report=xml --cov-report=term .
@@ -44,7 +54,7 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: coverage.xml
-          flags: python-${{ matrix.python-version }}
+          flags: python-${{ matrix.python-version }}${{ matrix.mpi && '-mpi' || '' }}
           fail_ci_if_error: false
 
   # PyPI rejects a release whose metadata has a direct reference (name @ git+...), so a pull
