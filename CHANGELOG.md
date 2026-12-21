@@ -59,7 +59,9 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   compaction), the rows are gathered on the device, the destinations stay
   there for `mpiarray.migrate`, and arrivals are written into the leavers' rows
   or appended on the device without host validation of every row. Only the
-  per-rank counts and the scalar id maximum cross to the host.
+  per-rank counts and the scalar id maximum cross to the host. Leaver masks are
+  validated before the exchange, and a wrong shape, dtype or number of masks
+  raises on every rank (also on one rank, instead of being ignored).
 - `as_generator(None)` returns the shared process generator of cunumpy's
   `random_streams` instead of a fresh generator seeded by the operating system, so that
   `random_streams.seed(seed, rank)` reproduces the draws of sources created without a seed.

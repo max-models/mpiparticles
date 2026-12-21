@@ -77,6 +77,7 @@ with fake_cupy_session():
     with xp.profiling.count_transfers() as transfers:
         _place_arrivals(store, leaving, rows, ids)
     assert transfers.to_host == 0 and transfers.to_device == 0, transfers.report()
+    assert transfers.syncs <= 1, transfers.report()
     # rows 0, 2 and 4 took the arrivals; the dead row 1 and the others stayed
     assert cp.asnumpy(store.ids[:6]).tolist() == [900, 1, 902, 3, 904, 5]
     assert cp.asnumpy(store.alive[:6]).tolist() == [True, False, True, True, True, True]
@@ -89,6 +90,7 @@ with fake_cupy_session():
     with xp.profiling.count_transfers() as transfers:
         _place_arrivals(store, one, extra_rows, extra_ids)
     assert transfers.to_host == 0 and transfers.to_device == 0, transfers.report()
+    assert transfers.syncs <= 1, transfers.report()
     assert store.length == 7
     assert cp.asnumpy(store.ids[:7]).tolist() == [900, 1, 902, 906, 904, 5, 908]
     # leaver rows left without an arrival are marked dead
@@ -96,6 +98,7 @@ with fake_cupy_session():
         _place_arrivals(store, cp.asarray(np.array([5], dtype=np.int64)),
                         extra_rows[:0], extra_ids[:0])
     assert transfers.to_host == 0 and transfers.to_device == 0, transfers.report()
+    assert transfers.syncs <= 1, transfers.report()
     assert cp.asnumpy(store.alive[:7]).tolist() == [True, False, True, True, True, False, True]
 """
     run_in_fake_cupy_subprocess(code, timeout=600)

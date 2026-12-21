@@ -194,6 +194,10 @@ def test_leaver_masks_are_checked_against_the_stores():
     deco = BoxDecomposition(None, [0.0], [10.0], [1])
     with pytest.raises(ValueError, match="leavers"):
         migrate_all(stores, deco, leavers=[None])
+    with pytest.raises(ValueError, match="leaver mask"):
+        migrate_all(stores, deco, leavers=[xp.zeros(4, dtype=bool), None])
+    with pytest.raises(ValueError, match="leaver mask"):
+        migrate_all(stores, deco, leavers=[xp.ones(3, dtype=xp.int64), None])
     assert migrate_all(stores, deco, leavers=[xp.zeros(3, dtype=bool), None]) == [
         (0, 0),
         (0, 0),

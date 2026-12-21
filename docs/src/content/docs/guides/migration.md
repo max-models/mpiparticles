@@ -63,7 +63,8 @@ takes the rows to send from the mask instead of testing every marker with `owned
 markers are never sent, whatever the mask says. On CuPy arrays the leaver indices, the packed rows,
 the destination permutation and the placing of the arrivals stay on the device; only the per-rank
 counts and the scalar id counter update reach the host (see `mpiarray.migrate` for the MPI buffer
-handling).
+handling). A mask of the wrong shape or dtype, or a wrong number of masks in `migrate_all`, raises
+`ValueError` on every rank, including on a single rank.
 
 ### Several stores in one exchange
 
