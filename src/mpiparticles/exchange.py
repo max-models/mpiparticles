@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any
 
 import cunumpy as xp
 import mpiarray as mpa
@@ -82,7 +83,7 @@ def _place_arrivals(
         )
 
 
-def _id_width(dtype: object) -> int:
+def _id_width(dtype: Any) -> int:
     """Return how many float columns carry an int64 id (1 for float64, 2 for float32)."""
     itemsize = np.dtype(dtype).itemsize
     if itemsize == 8:
@@ -92,7 +93,7 @@ def _id_width(dtype: object) -> int:
     raise ValueError(f"migrate needs float32 or float64 markers, got {dtype}")
 
 
-def _ids_from_rows(rows: Array, dtype: object) -> Array:
+def _ids_from_rows(rows: Array, dtype: Any) -> Array:
     """Return the int64 ids from the last column (or two for float32) of ``rows``."""
     if _id_width(dtype) == 1:
         return rows[:, -1].copy().view(xp.int64)
