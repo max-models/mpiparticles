@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-`ParticleStore(ndim, nvel, *, capacity=16, dtype=float64)` holds the markers of one rank. All
+`ParticleStore(ndim, nvel, *, capacity=16, dtype=float64, track_ids=True)` holds the markers of one rank. All
 arrays are made through `cunumpy`, so they are NumPy arrays on the CPU and CuPy arrays on a GPU.
 
 | Accessor     | Shape                 | Content                                   |
@@ -14,7 +14,7 @@ arrays are made through `cunumpy`, so they are NumPy arrays on the CPU and CuPy 
 | `velocities` | `(nvel, capacity)`    | component-major velocities (`nvel >= ndim`) |
 | `weights`    | `(capacity,)`         | weights, 1 for unused columns             |
 | `alive`      | `(capacity,)` bool    | whether a column holds a live marker      |
-| `ids`        | `(capacity,)` int64   | stable marker ids                         |
+| `ids`        | `(capacity,)` int64   | stable marker ids (not with `track_ids=False`, see [Ids](/mpiparticles/guides/ids/)) |
 
 The accessors return the full-capacity arrays; the first `length` columns (the high-water mark)
 are in use, `num_alive` of them alive. Kernels take strided in-place views of
@@ -23,7 +23,7 @@ are in use, `num_alive` of them alive. Kernels take strided in-place views of
 ## Growth
 
 `add` appends alive markers (positions `(ndim, n)`, velocities `(nvel, n)`, optional weights
-and ids) and returns their ids. When the capacity is exceeded the storage grows by doubling,
+and ids) and returns their ids (`None` in a store without ids). When the capacity is exceeded the storage grows by a quarter,
 which allocates new arrays: **views taken earlier go stale**. Call `reserve(n)` once before
 taking views for a push, and take the views again after any `add`, `reserve`, `restore` or `migrate`.
 Storage never reallocates during a push.
@@ -48,9 +48,8 @@ argsort on the host, and returns where each key starts (the markers with key `k`
 `starts[k]:starts[k + 1]`). An alive key outside `0 .. num_keys - 1` raises `ValueError`; the keys
 of dead markers are ignored.
 
-The fields are gathered into a second set of storage arrays, which then becomes the storage, so
-views taken before a sort are stale afterwards (as after `reserve`). The second set is kept for the
-next sort: a sorted store holds its fields twice.
+The fields are gathered in place, one component at a time, through one scratch row that is kept for
+the next sort: a sorted store holds one row more than its fields. Take the views again after a sort.
 
 ## Alive markers
 
@@ -61,7 +60,9 @@ them back.
 ## Checkpoints
 
 `snapshot()` returns a `StoreSnapshot`: a copy of every column in use, alive or dead, and the id
-counter. `restore(snapshot)` puts it back, growing the storage if needed.
+counter. `restore(snapshot)` puts it back, growing the storage if needed. Whether ids are kept is the
+store's own setting: a store without ids ignores those of the snapshot, and one with ids gives new
+ones to the markers of a snapshot that has none.
 
 ```python
 snapshot = store.snapshot()

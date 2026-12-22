@@ -25,7 +25,7 @@ def compact_rows(
 
     ``positions`` ``(ndim, capacity)``, ``velocities`` ``(nvel, capacity)``,
     ``weights`` and ``ids`` ``(capacity,)`` and ``alive`` ``(capacity,)`` are compacted
-    in place; ``out[0]`` is the number of columns kept (the first one is ``start``).
+    in place (``ids`` of another length: markers without them, left alone); ``out[0]`` is the number of columns kept (the first one is ``start``).
     Columns before ``start`` and from ``start + out[0]`` on are not cleared here (the
     caller clears them).
     """
@@ -51,10 +51,11 @@ def compact_rows(
             if write != marker:
                 weights[write] = weights[marker]
             write += 1
-    write = start
-    for marker in range(start, stop):
-        if alive[marker]:
-            if write != marker:
-                ids[write] = ids[marker]
-            write += 1
+    if ids.shape[0] == alive.shape[0]:
+        write = start
+        for marker in range(start, stop):
+            if alive[marker]:
+                if write != marker:
+                    ids[write] = ids[marker]
+                write += 1
     out[0] = write - start

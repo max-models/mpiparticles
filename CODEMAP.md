@@ -57,7 +57,7 @@ docs/                  Astro/Starlight site: guides (md), hero.py, live demo, to
 
 | Object | File | What it does | Key members |
 |---|---|---|---|
-| `ParticleStore` | `store.py` | Markers of one rank: `positions (ndim, cap)`, `velocities (nvel, cap)`, `weights`, `alive`, `ids` (int64). The first `length` columns are in use (alive and dead). | `add`, `deactivate`, `remove`, `clear`, `compact`, `compact_if_needed`, `reserve`, `sort_by_key`, `active_*`/`set_active_*`, `snapshot`/`restore`, `as_marker_set` |
+| `ParticleStore` | `store.py` | Markers of one rank: `positions (ndim, cap)`, `velocities (nvel, cap)`, `weights`, `alive`, `ids` (int64; none with `track_ids=False`, until `track_ids()`). The first `length` columns are in use (alive and dead). | `add`, `deactivate`, `remove`, `clear`, `compact`, `compact_if_needed`, `reserve`, `sort_by_key`, `active_*`/`set_active_*`, `snapshot`/`restore`, `track_ids`, `as_marker_set` |
 | `StoreSnapshot` | `store.py` | Frozen copy of the first `length` columns and the id counter. | `length` |
 | `MarkerView` | `store.py` | Marker-major `(N, ndim)` transposed view of a compacted store; plasmacoll's `MarkerSet` protocol without importing plasmacoll. | `positions`, `velocities`, `weights`, `remove(mask)`, `add(...)` |
 | `IdAllocator` | `ids.py` | Rank `r` of `size` hands out `r, r+size, ...`; no communication. | `allocate`, `advance_past`, `next_id` (settable), `from_comm` |
@@ -209,6 +209,8 @@ CuPy. Moments, densities and `gather_columns` return NumPy arrays on the host.
   dead ones included; `guiding_centre_push` moves only the alive ones.
 - `reserve`, `sort_by_key` and `restore` can rebind the storage arrays: views taken before
   are stale.
+- A store with `track_ids=False` has no id row: `add` returns None, `ids` raises, and the
+  kernels get a one-entry placeholder. Turn ids on (`track_ids()`) on every rank alike.
 - `add` without `ids` allocates new ids; with `ids` it keeps them and advances the
   allocator. Ids travel as int64 in `migrate`, never cast to float.
 - Every position must have an owner (`Decomposition` contract); `BoxDecomposition` puts

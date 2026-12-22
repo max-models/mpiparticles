@@ -6,6 +6,9 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- `ParticleStore(track_ids=False)` keeps no marker ids: 8 bytes per marker less to store, sort,
+  compact and send. `track_ids()` turns them on later (the stored markers get new ids),
+  `tracks_ids` tells whether they are kept; reading `ids` without them is a `RuntimeError`.
 - The guiding-centre kernels (`guiding_centre_rates`, `guiding_centre_velocity`) take
   float32 markers: Pyccel `TypeVar` versions, CUDA templates with float overloads in
   `guiding_centre.cuh` (no double arithmetic in the float instances). `guiding_centre_step`

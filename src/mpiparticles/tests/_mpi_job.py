@@ -97,9 +97,90 @@ def bad_dtype_job() -> None:
         print(f"OK size={SIZE} bad-dtype")
 
 
+def without_ids_job() -> None:
+    """Stores without ids migrate like those with them, in rows without the id columns."""
+    deco = BoxDecomposition(COMM, [0.0, 0.0], [1.0, 1.0], PROC_SIZES, periodic=True)
+    widths = []
+    original = mpiarray.migrate
+
+    def recording(destinations, rows, **kwargs):
+        widths.append(rows.shape)
+        return original(destinations, rows, **kwargs)
+
+    def pair(nvel, dtype, seed):
+        """The same markers in a store with ids and in one without."""
+        stores = [
+            ParticleStore(
+                2,
+                nvel,
+                dtype=dtype,
+                id_allocator=IdAllocator(RANK, SIZE),
+                track_ids=tracked,
+            )
+            for tracked in (True, False)
+        ]
+        rng = np.random.default_rng(seed + RANK)
+        # the last rank starts with nothing
+        count = 0 if RANK == SIZE - 1 else 200
+        positions = rng.uniform(0.0, 1.0, (2, count))
+        velocities = rng.normal(size=(nvel, count))
+        weights = rng.random(count)
+        for store in stores:
+            store.add(*(xp.asarray(a) for a in (positions, velocities, weights)))
+        return stores
+
+    def assert_same_markers(with_ids, without):
+        assert without.length == with_ids.length
+        for name in ("positions", "velocities", "weights", "alive"):
+            columns = [
+                host(getattr(s, name)[..., : s.length]) for s in (with_ids, without)
+            ]
+            assert np.array_equal(*columns), name
+
+    mpiarray.migrate = recording
+    try:
+        for dtype, id_columns in ((np.float64, 1), (np.float32, 2)):
+            with_ids, without = pair(3, dtype, seed=400)
+            total = global_count(with_ids, COMM)
+            for step in range(5):
+                rng = np.random.default_rng(10 * step + RANK)
+                move = xp.asarray(rng.uniform(-0.3, 0.3, (2, with_ids.length)))
+                for store in (with_ids, without):
+                    store.positions[:, : store.length] += move.astype(dtype)
+                widths.clear()
+                assert migrate(with_ids, deco) == migrate(without, deco)
+                (sent, wide), (also_sent, narrow) = widths
+                assert (sent, wide - id_columns) == (also_sent, narrow)
+                assert narrow == 2 + 3 + 1
+                assert_same_markers(with_ids, without)
+                assert global_count(without, COMM) == total
+            # ids turned on in the middle of a run: unique over the ranks
+            without.track_ids()
+            ids = gather_columns(without.active_ids(), COMM, root=None)
+            assert np.unique(ids).size == ids.size == total
+
+        # one exchange for a store with ids and one without: only the first gets them
+        tracked, _ = pair(3, np.float64, seed=500)
+        reference, untracked = pair(2, np.float64, seed=600)
+        expected = set(gather_columns(tracked.active_ids(), COMM, root=None).tolist())
+        mpiparticles.migrate_all([tracked, untracked], deco)
+        migrate(reference, deco)
+        ids = gather_columns(tracked.active_ids(), COMM, root=None)
+        assert set(ids.tolist()) == expected and ids.size == len(expected)
+        assert_same_markers(reference, untracked)
+        assert not untracked.tracks_ids
+    finally:
+        mpiarray.migrate = original
+    if RANK == 0:
+        print(f"OK size={SIZE} without-ids")
+
+
 def main() -> None:
     if "bad-dtype" in sys.argv[1:]:
         bad_dtype_job()
+        return
+    if "without-ids" in sys.argv[1:]:
+        without_ids_job()
         return
     big = "big" in sys.argv[1:]
     deco = BoxDecomposition(COMM, [0.0, 0.0], [1.0, 1.0], PROC_SIZES)

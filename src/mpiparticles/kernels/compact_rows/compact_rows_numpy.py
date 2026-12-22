@@ -26,5 +26,6 @@ def compact_rows(
         positions[:, target] = positions[:, kept]
         velocities[:, target] = velocities[:, kept]
         weights[target] = weights[kept]
-        ids[target] = ids[kept]
+        if ids.shape[0] == alive.shape[0]:
+            ids[target] = ids[kept]
     out[0] = count
