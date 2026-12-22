@@ -27,6 +27,10 @@ SHRINK_ABOVE = 2.0
 #: The smallest capacity a sort shrinks to.
 MIN_CAPACITY = 16
 
+#: What the compaction kernel takes for the ids of a store that keeps none: a compiled
+#: kernel refuses an empty array.
+_NO_IDS = np.zeros(1, dtype=np.int64)
+
 #: The integer view a row of each item size is gathered as (the bits, not the values).
 _GATHER_BITS = {8: np.int64, 4: np.int32}
 
@@ -54,7 +58,8 @@ class StoreSnapshot:
     velocities: Array
     weights: Array
     alive: Array
-    ids: Array
+    #: The marker ids, or None from a store that keeps none.
+    ids: Array | None
     #: The id allocator's next id, so ids stay unique after a restore.
     next_id: int
 
@@ -76,8 +81,8 @@ class ParticleStore:
     """Markers of one rank in component-major arrays of equal length.
 
     Storage is ``positions (ndim, capacity)``, ``velocities (nvel, capacity)``,
-    ``weights (capacity,)``, ``alive (capacity,)`` (bool) and ``ids (capacity,)``
-    (int64), allocated through ``cunumpy`` (NumPy or CuPy). The first ``length``
+    ``weights (capacity,)``, ``alive (capacity,)`` (bool) and, with ``track_ids``,
+    ``ids (capacity,)`` (int64), allocated through ``cunumpy`` (NumPy or CuPy). The first ``length``
     columns are in use (the high-water mark, alive and dead markers); the rest
     is spare capacity. A dead marker (``alive`` False) stays in storage until
     :meth:`compact` removes it, so kernels that walk ``[:, :length]`` keep
@@ -101,6 +106,11 @@ class ParticleStore:
         Source of marker ids. The default is the serial allocator (rank 0 of
         1); under MPI pass ``IdAllocator(rank, size)`` so that ids are unique
         across ranks.
+    track_ids : bool, optional
+        Whether every marker keeps an id (default True), eight bytes per marker
+        that every sort and migration carries. A run that never asks which
+        marker is which can do without; :meth:`track_ids` changes it later. The
+        same on every rank.
 
     Examples
     --------
@@ -115,7 +125,7 @@ class ParticleStore:
         self._velocities = xp.zeros((self._nvel, capacity), dtype=self._dtype)
         self._weights = xp.ones(capacity, dtype=self._dtype)
         self._alive = xp.zeros(capacity, dtype=bool)
-        self._ids = xp.zeros(capacity, dtype=xp.int64)
+        self._ids = xp.zeros(capacity, dtype=xp.int64) if self._tracks_ids else None
 
     def __init__(
         self,
@@ -125,6 +135,7 @@ class ParticleStore:
         capacity: int = 16,
         dtype: Any = xp.float64,
         id_allocator: IdAllocator | None = None,
+        track_ids: bool = True,
     ) -> None:
         """Create an empty store."""
         if ndim < 1:
@@ -138,6 +149,7 @@ class ParticleStore:
         self._dtype = dtype
         self._length = 0
         self._allocator = IdAllocator() if id_allocator is None else id_allocator
+        self._tracks_ids = bool(track_ids)
         self._allocate(int(capacity))
 
     # -- sizes and storage --------------------------------------------------
@@ -184,8 +196,31 @@ class ParticleStore:
         The stored ids stay as they are, and the new allocator is advanced past them so that it
         never hands one out again.
         """
-        allocator.advance_past(self._ids[: self._length])
+        if self._ids is not None:
+            allocator.advance_past(self._ids[: self._length])
         self._allocator = allocator
+
+    @property
+    def tracks_ids(self) -> bool:
+        """Return whether the markers have ids (see :meth:`track_ids`)."""
+        return self._tracks_ids
+
+    def track_ids(self, enabled: bool = True) -> None:
+        """Keep an id for every marker from now on, or (``enabled`` False) drop them.
+
+        The markers stored so far get new ids from the allocator, in the order of
+        their rows; ids that are there already stay. Nothing is communicated: the
+        allocators' strides keep the ids of different ranks apart. Call it on every
+        rank, since a migration sends the ids of all stores or of none.
+        """
+        if bool(enabled) == self._tracks_ids:
+            return
+        self._tracks_ids = bool(enabled)
+        if not enabled:
+            self._ids = None
+            return
+        self._ids = xp.zeros(self.capacity, dtype=xp.int64)
+        self._ids[: self._length] = self._allocator.allocate(self._length)
 
     @property
     def positions(self) -> Array:
@@ -213,28 +248,35 @@ class ParticleStore:
 
     @property
     def ids(self) -> Array:
-        """Return the whole id storage, ``(capacity,)`` int64, not sliced."""
+        """Return the whole id storage, ``(capacity,)`` int64, not sliced.
+
+        Raises
+        ------
+        RuntimeError
+            If the store keeps no ids (see :meth:`track_ids`).
+        """
+        if self._ids is None:
+            raise RuntimeError(
+                "this store keeps no marker ids: call track_ids() on every rank "
+                "before they are needed, or create it with track_ids=True"
+            )
         return self._ids
+
+    def _marker_fields(self) -> tuple[Array, ...]:
+        """Return the storage of what a marker carries: the fields without ``alive``."""
+        fields = (self._positions, self._velocities, self._weights)
+        return fields if self._ids is None else (*fields, self._ids)
+
+    def _fields(self) -> tuple[Array, ...]:
+        """Return all storage arrays the store holds."""
+        return (*self._marker_fields(), self._alive)
 
     def _resize(self, capacity: int) -> None:
         """Move the first ``length`` columns into new storage of ``capacity`` columns."""
-        old = (
-            self._positions,
-            self._velocities,
-            self._weights,
-            self._alive,
-            self._ids,
-        )
+        old = self._fields()
         self._allocate(capacity)
         end = self._length
-        new = (
-            self._positions,
-            self._velocities,
-            self._weights,
-            self._alive,
-            self._ids,
-        )
-        for target, source in zip(new, old, strict=True):
+        for target, source in zip(self._fields(), old, strict=True):
             target[..., :end] = source[..., :end]
 
     def reserve(self, n: int) -> None:
@@ -259,21 +301,22 @@ class ParticleStore:
         positions: Array,
         velocities: Array,
         weights: Array,
-        ids: Array,
+        ids: Array | None,
     ) -> None:
         """Write already-validated alive marker data into existing ``rows``."""
         self._positions[:, rows] = positions
         self._velocities[:, rows] = velocities
         self._weights[rows] = weights
         self._alive[rows] = True
-        self._ids[rows] = ids
+        if self._ids is not None:
+            self._ids[rows] = ids
 
     def _append_rows(
         self,
         positions: Array,
         velocities: Array,
         weights: Array,
-        ids: Array,
+        ids: Array | None,
     ) -> None:
         """Append already-validated rows without touching the id allocator."""
         count = int(positions.shape[1])
@@ -284,13 +327,22 @@ class ParticleStore:
 
     # -- adding and removing --------------------------------------------------
 
+    def _checked_ids(self, ids: Array, count: int) -> Array:
+        """Return given ``ids`` as int64, or raise if they do not fit or are not kept."""
+        if not self._tracks_ids:
+            raise ValueError("ids given to a store that keeps none (see track_ids)")
+        ids = xp.asarray(ids)
+        if ids.shape != (count,) or ids.dtype.kind not in "iu":
+            raise ValueError(f"ids must be {count} integers, got {ids.shape}")
+        return ids.astype(xp.int64)
+
     def add(
         self,
         positions: Array,
         velocities: Array,
         weights: Array | float | None = None,
         ids: Array | None = None,
-    ) -> Array:
+    ) -> Array | None:
         """Append alive markers; returns their ids.
 
         Parameters
@@ -307,8 +359,14 @@ class ParticleStore:
 
         Returns
         -------
-        array of int64, shape (n,)
-            The ids of the new markers.
+        array of int64, shape (n,), or None
+            The ids of the new markers; None from a store that keeps no ids.
+
+        Raises
+        ------
+        ValueError
+            If a shape does not match, or ``ids`` are given to a store that keeps
+            none.
         """
         positions = xp.asarray(positions, dtype=self._dtype)
         velocities = xp.asarray(velocities, dtype=self._dtype)
@@ -332,14 +390,12 @@ class ParticleStore:
                 raise ValueError(
                     f"weights must have shape ({count},), got {weights.shape}"
                 )
-        if ids is None:
-            new_ids = self._allocator.allocate(count)
-        else:
-            new_ids = xp.asarray(ids)
-            if new_ids.shape != (count,) or new_ids.dtype.kind not in "iu":
-                raise ValueError(f"ids must be {count} integers, got {new_ids.shape}")
-            new_ids = new_ids.astype(xp.int64)
+        new_ids = None
+        if ids is not None:
+            new_ids = self._checked_ids(ids, count)
             self._allocator.advance_past(new_ids)
+        elif self._tracks_ids:
+            new_ids = self._allocator.allocate(count)
         self._append_rows(positions, velocities, weights, new_ids)
         return new_ids
 
@@ -349,7 +405,7 @@ class ParticleStore:
         positions: Array,
         velocities: Array,
         weights: Array,
-        ids: Array,
+        ids: Array | None = None,
     ) -> None:
         """Put other alive markers into the existing ``rows``, keeping their ``ids``.
 
@@ -367,8 +423,9 @@ class ParticleStore:
             Component-major velocities.
         weights : array, shape (n,)
             Weights.
-        ids : array of int, shape (n,)
-            The markers' ids, kept; the allocator moves past them.
+        ids : array of int, shape (n,), optional
+            The markers' ids, kept; the allocator moves past them. Needed by a store
+            that keeps ids, and refused by one that keeps none.
 
         Raises
         ------
@@ -380,25 +437,26 @@ class ParticleStore:
         positions = xp.asarray(positions, dtype=self._dtype)
         velocities = xp.asarray(velocities, dtype=self._dtype)
         weights = xp.asarray(weights, dtype=self._dtype)
-        ids = xp.asarray(ids)
+        if ids is not None:
+            ids = self._checked_ids(ids, count)
+        elif self._tracks_ids:
+            raise ValueError(f"replace_rows needs the ids of the {count} markers")
         if (
             rows.ndim != 1
             or positions.shape != (self._ndim, count)
             or velocities.shape != (self._nvel, count)
             or weights.shape != (count,)
-            or ids.shape != (count,)
-            or ids.dtype.kind not in "iu"
         ):
             raise ValueError(
                 f"replace_rows needs {count} rows with positions ({self._ndim}, n), "
-                f"velocities ({self._nvel}, n), weights (n,) and integer ids (n,)"
+                f"velocities ({self._nvel}, n) and weights (n,)"
             )
         if count == 0:
             return
         if bool(xp.any((rows < 0) | (rows >= self._length))):
             raise ValueError(f"rows must be below length {self._length}")
-        ids = ids.astype(xp.int64)
-        self._allocator.advance_past(ids)
+        if ids is not None:
+            self._allocator.advance_past(ids)
         self._write_rows(rows, positions, velocities, weights, ids)
 
     def deactivate(self, mask: Array) -> None:
@@ -419,17 +477,16 @@ class ParticleStore:
         self._velocities[:, start:stop] = 0.0
         self._weights[start:stop] = 1.0
         self._alive[start:stop] = False
-        self._ids[start:stop] = 0
+        if self._ids is not None:
+            self._ids[start:stop] = 0
 
     def remove(self, index: int) -> None:
         """Remove the marker at ``index`` (alive or dead), shifting the rest down."""
         if not 0 <= index < self._length:
             raise IndexError("marker index out of range")
         stop = self._length
-        for array in (self._positions, self._velocities):
-            array[:, index : stop - 1] = array[:, index + 1 : stop].copy()
-        for array in (self._weights, self._alive, self._ids):
-            array[index : stop - 1] = array[index + 1 : stop].copy()
+        for array in self._fields():
+            array[..., index : stop - 1] = array[..., index + 1 : stop].copy()
         self._clear_rows(stop - 1, stop)
         self._length -= 1
 
@@ -463,7 +520,7 @@ class ParticleStore:
                 self._positions,
                 self._velocities,
                 self._weights,
-                self._ids,
+                _NO_IDS if self._ids is None else self._ids,
                 self._alive,
                 int(start),
                 int(end),
@@ -473,10 +530,7 @@ class ParticleStore:
         else:
             count = xp.algorithms.compact_by_mask(
                 self._alive[start:end],
-                self._positions[:, start:end],
-                self._velocities[:, start:end],
-                self._weights[start:end],
-                self._ids[start:end],
+                *(row[..., start:end] for row in self._marker_fields()),
                 axis=-1,
             )
         self._keep_first(start + count, start)
@@ -518,6 +572,8 @@ class ParticleStore:
         alive = self._alive[:end]
         if keys.dtype.kind not in "iu":
             raise ValueError(f"keys must be integers with num_keys, got {keys.dtype}")
+        if end == 0:  # a compiled kernel refuses empty arrays
+            return np.zeros(num_keys + 1, dtype=np.int64), xp.empty(0, dtype=xp.int64)
         if xp.get_array_backend(keys) == "numpy":
             starts = xp.empty(num_keys + 2, dtype=xp.int64)
             order = xp.empty(end, dtype=xp.int64)
@@ -544,23 +600,21 @@ class ParticleStore:
     def _gather(self, order: Array) -> None:
         """Make the columns ``order`` the first ``len(order)`` columns of the storage.
 
-        In place, one row at a time through one scratch row: the sort needs eight
-        bytes per column on top of the storage, not a second set of it. On the host the
+        In place, one row at a time through one scratch row: the sort needs that row
+        on top of the storage, not a second set of it. On the host the
         rows are gathered by the compiled kernel ``gather_row``, on all threads: as int64
         (float64, ids) or int32 (float32), the bits copied.
         """
         count = int(order.shape[0])
-        # int64 is the widest field (the ids); a view of it serves the float rows
-        scratch = xp.empty(count, dtype=xp.int64)
+        fields = self._marker_fields()
+        # the scratch row is as wide as the widest field: a view of it serves the others
+        widest = max(
+            (field.dtype for field in fields), key=lambda dtype: dtype.itemsize
+        )
+        scratch = xp.empty(count, dtype=_GATHER_BITS.get(widest.itemsize, widest))
         host = xp.get_array_backend(order) == "numpy"
         if host:
             order = np.ascontiguousarray(order, dtype=np.int64)
-        fields: tuple[Array, ...] = (
-            self._positions,
-            self._velocities,
-            self._weights,
-            self._ids,
-        )
         rows = [
             row for field in fields for row in (field if field.ndim == 2 else (field,))
         ]
@@ -582,7 +636,7 @@ class ParticleStore:
         """Reorder all fields by ``keys`` (stable) and drop the dead markers.
 
         The fields are reordered in place, one row at a time through a scratch
-        row (eight bytes per column, freed after the sort). A sort that leaves the
+        row (at most eight bytes per column, freed after the sort). A sort that leaves the
         capacity above ``SHRINK_ABOVE`` times the length gives the rest back
         (down to ``GROWTH`` times the length): the storage is then rebound, and
         views of ``positions`` and the other fields taken before the sort are
@@ -649,8 +703,8 @@ class ParticleStore:
         return self._weights[: self._length][self._alive[: self._length]]
 
     def active_ids(self) -> Array:
-        """Return a copy of the ids of the alive markers, ``(n,)``."""
-        return self._ids[: self._length][self._alive[: self._length]]
+        """Return a copy of the ids of the alive markers, ``(n,)`` (see :attr:`ids`)."""
+        return self.ids[: self._length][self._alive[: self._length]]
 
     def set_active_positions(self, positions: Array) -> None:
         """Set the positions of the alive markers from ``(ndim, num_alive)``."""
@@ -677,14 +731,16 @@ class ParticleStore:
             velocities=self._velocities[:, :end].copy(),
             weights=self._weights[:end].copy(),
             alive=self._alive[:end].copy(),
-            ids=self._ids[:end].copy(),
+            ids=None if self._ids is None else self._ids[:end].copy(),
             next_id=self._allocator.next_id,
         )
 
     def restore(self, snapshot: StoreSnapshot) -> None:
-        """Replace the contents by a snapshot, including the id counter.
+        """Replace the contents by a snapshot, including the counter of its ids.
 
-        Storage grows if needed (see :meth:`reserve`) and is never shrunk.
+        Storage grows if needed (see :meth:`reserve`) and is never shrunk. Whether
+        the store keeps ids stays as it is: ids of the snapshot it does not keep are
+        left out, and markers without ids get new ones where it keeps them.
         """
         if (snapshot.ndim, snapshot.nvel) != (self._ndim, self._nvel):
             raise ValueError(
@@ -699,9 +755,15 @@ class ParticleStore:
             self._velocities[:, :end] = snapshot.velocities
             self._weights[:end] = snapshot.weights
             self._alive[:end] = snapshot.alive
-            self._ids[:end] = snapshot.ids
             self._length = end
-            self._allocator.next_id = snapshot.next_id
+            if snapshot.ids is not None:
+                self._allocator.next_id = snapshot.next_id
+            if self._ids is not None:
+                self._ids[:end] = (
+                    self._allocator.allocate(end)
+                    if snapshot.ids is None
+                    else snapshot.ids
+                )
 
     # -- plasmacoll's MarkerSet -----------------------------------------------
 

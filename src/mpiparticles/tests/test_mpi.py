@@ -37,6 +37,13 @@ def test_migration_job(size, args):
 
 
 @pytest.mark.parametrize("size", [2, 3, 4])
+def test_stores_without_ids_migrate_like_those_with_them(size):
+    result = run(size, "without-ids")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"OK size={size} without-ids" in result.stdout
+
+
+@pytest.mark.parametrize("size", [2, 3, 4])
 def test_bad_dtype_job(size):
     result = run(size, "bad-dtype")
     assert result.returncode == 0, result.stdout + result.stderr

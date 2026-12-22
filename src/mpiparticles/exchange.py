@@ -50,12 +50,13 @@ def _flagged(store: ParticleStore, mask: Array) -> Array:
 
 @sp.profile("mpiparticles.migrate.place", tags=PROFILE_TAGS)
 def _place_arrivals(
-    store: ParticleStore, leaving: Array, arrived: Array, arrived_ids: Array
+    store: ParticleStore, leaving: Array, arrived: Array, arrived_ids: Array | None
 ) -> None:
     """Put the arrivals into the leavers' rows; append the rest, kill the rows left over.
 
     ``leaving`` are the rows that were sent away, ``arrived`` the received
-    ``(position, velocity, weight)`` rows and ``arrived_ids`` their ids. The
+    ``(position, velocity, weight)`` rows and ``arrived_ids`` their ids (None for a
+    store that keeps none). The
     first arrivals take the leavers' rows, so a steady exchange adds no dead
     rows and the markers that stayed keep their rows; the leaver rows without
     an arrival die (the next compaction drops them), the arrivals without a
@@ -63,10 +64,10 @@ def _place_arrivals(
     """
     ndim, nvel = store.ndim, store.nvel
     count = int(leaving.shape[0])
-    received = int(arrived_ids.shape[0])
+    received = int(arrived.shape[0])
     columns = arrived.T
     filled = min(count, received)
-    if received:
+    if arrived_ids is not None and received:
         # the arrivals were validated when they were sent: write them without
         # checking the rows on the host, and advance the id counter once
         store.id_allocator.advance_past(arrived_ids)
@@ -77,7 +78,7 @@ def _place_arrivals(
             columns[:ndim, :filled],
             columns[ndim : ndim + nvel, :filled],
             columns[ndim + nvel, :filled],
-            arrived_ids[:filled],
+            None if arrived_ids is None else arrived_ids[:filled],
         )
     if count > filled:
         mask = xp.zeros(store.length, dtype=bool)
@@ -89,7 +90,7 @@ def _place_arrivals(
             extra[:ndim],
             extra[ndim : ndim + nvel],
             extra[ndim + nvel],
-            arrived_ids[filled:],
+            None if arrived_ids is None else arrived_ids[filled:],
         )
 
 
@@ -122,8 +123,8 @@ def _pack_into(
 ) -> None:
     """Write ``store``'s leavers into ``columns`` (``(width, total)``) from ``start``.
 
-    ``ids`` is the store's id array (not gathered) or ``None``; with it the
-    rows end in the raw id bits, so one float matrix carries markers and ids.
+    ``ids`` is the store's id array (not gathered) or ``None`` when it keeps
+    none; with it the rows end in the raw id bits, so one float matrix carries markers and ids.
     Each field is gathered directly from its component row into the output:
     one copy instead of fancy-index, concatenate and transpose copies.
     """
@@ -152,6 +153,8 @@ def _pack_into(
             index = leaving * 2
             xp.take(words, index, out=columns[row].view(xp.int32)[start:end])
             xp.take(words, index + 1, out=columns[row + 1].view(xp.int32)[start:end])
+    else:  # the id columns of another store in the same exchange, if any
+        columns[row:, start:end] = 0.0
 
 
 def _unpack(store: ParticleStore, rows: Array, nvel: int) -> Array:
@@ -223,14 +226,16 @@ def _migrate(
     ndim, dtype = stores[0].ndim, stores[0].dtype
     if any(s.ndim != ndim or s.dtype != dtype for s in stores):
         raise ValueError("the stores of one migration need the same ndim and dtype")
+    # the dtype is checked with or without ids
     id_width = _id_width(dtype)
+    with_ids = any(s.tracks_ids for s in stores)
     if decomposition.size == 1:
         if mask_problem is not None:
             raise ValueError(mask_problem)
         return [(0, 0)] * len(stores)
     nvel = max(s.nvel for s in stores)
     tagged = len(stores) > 1
-    width = ndim + nvel + 1 + int(tagged) + id_width
+    width = ndim + nvel + 1 + int(tagged) + (id_width if with_ids else 0)
     owner_column = ndim + nvel + 1
     if mask_problem is not None:
         _raise_mask_problem(decomposition, width, dtype, mask_problem)
@@ -258,7 +263,7 @@ def _migrate(
             leaving,
             nvel,
             float(index) if tagged else None,
-            store.ids,
+            store.ids if store.tracks_ids else None,
         )
         start = end
     packed = columns.T if total_markers else xp.zeros((0, width), dtype=dtype)
@@ -270,17 +275,17 @@ def _migrate(
             comm=decomposition.comm,
             neighbours=getattr(decomposition, "neighbours", None),
         )
-    arrived_ids = _ids_from_rows(arrived, dtype)
+    arrived_ids = _ids_from_rows(arrived, dtype) if with_ids else None
     counts = []
     owner = xp.rint(arrived[:, owner_column]).astype(xp.int64) if tagged else None
     for index, (store, leaving) in enumerate(zip(stores, leavings, strict=True)):
+        rows, row_ids = arrived, arrived_ids if store.tracks_ids else None
         if tagged:
             mine = xp.nonzero(owner == index)[0]
-            rows, row_ids = arrived[mine], arrived_ids[mine]
-        else:
-            rows, row_ids = arrived, arrived_ids
+            rows = arrived[mine]
+            row_ids = None if row_ids is None else row_ids[mine]
         _place_arrivals(store, leaving, _unpack(store, rows, nvel), row_ids)
-        counts.append((int(leaving.size), int(row_ids.shape[0])))
+        counts.append((int(leaving.size), int(rows.shape[0])))
     return counts
 
 
@@ -300,8 +305,9 @@ def migrate(
     decomposition's ``neighbours`` only, when it has them) as one float matrix
     with a row ``(position, velocity, weight)`` per marker and the ids in its
     last column (two columns for float32 markers) as their raw int64 bits, so
-    ids are never cast to float values and stay exact above ``2**53``. The
-    markers must be float32 or float64; another dtype raises :class:`ValueError`
+    ids are never cast to float values and stay exact above ``2**53``. A store
+    that keeps no ids (:meth:`~ParticleStore.track_ids`, the same on every rank)
+    sends none. The markers must be float32 or float64; another dtype raises :class:`ValueError`
     naming it before the exchange. The arrivals, with their ids kept, take the
     rows of the leavers; arrivals beyond that are appended, and leaver rows
     left without an arrival are marked dead (the next

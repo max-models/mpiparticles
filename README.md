@@ -46,11 +46,12 @@ mpiexec -n 4 python example.py   # with proc_sizes=[2, 2]; or just: python examp
 ```
 
 - **`ParticleStore`** holds positions `(ndim, n)`, velocities
-  `(nvel, n)`, weights, alive flags and ids, with growth by doubling,
+  `(nvel, n)`, weights, alive flags and ids, with growth by a quarter,
   dead markers until `compact`, `sort_by_key`, `snapshot`/`restore`, and
   a transposed non-copy view for plasmacoll’s `MarkerSet`.
 - **`IdAllocator`** hands out int64 ids with a rank stride, independent
-  of the decomposition.
+  of the decomposition; a store with `track_ids=False` keeps none until
+  `track_ids()`.
 - **`Decomposition`** is a protocol (`comm`, `rank`, `size`, `owners`,
   `owned_mask`); `BoxDecomposition` is a small reference implementation.
 - **`migrate`** sends only the leavers, ids as int64 (exact above 2^53),
