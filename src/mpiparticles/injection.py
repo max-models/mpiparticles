@@ -961,7 +961,7 @@ class UniformVolumeSource(_CountedSource):
     The simplest model of volume ionization: ``rate`` physical particles per second
     per unit of the dimensions the box does not span (per metre of depth in 2-D, per
     square metre in 1-D), uniform over the box with Maxwellian velocities at the
-    species temperature. In cylindrical ``(x, r)`` coordinates (``cylindrical = True``)
+    species temperature, or at ``temperature_ev``. In cylindrical ``(x, r)`` coordinates (``cylindrical = True``)
     ``rate`` is the total in the annulus and the rings are weighted by ``r``.
 
     Parameters
@@ -980,6 +980,8 @@ class UniformVolumeSource(_CountedSource):
         ``"disc"`` creates the markers uniformly in the disc inscribed in a square
         2-D box (centre the box's centre, radius half its width); ``rate`` is still
         the total. Not combined with importance sampling.
+    temperature_ev : float, optional
+        Temperature of the created particles [eV]; the species' when None.
     """
 
     #: Axisymmetric (x, r) source: ``rate`` is the total rate [1/s] in the annulus.
@@ -992,10 +994,13 @@ class UniformVolumeSource(_CountedSource):
         rng: Any = None,
         sampling: ImportanceSampling | None = None,
         shape: str = "box",
+        temperature_ev: float | None = None,
     ) -> None:
         """Initialize the volume source."""
         if rate < 0.0:
             raise ValueError("rate must be >= 0")
+        if temperature_ev is not None and not 0.0 <= temperature_ev < np.inf:
+            raise ValueError("temperature_ev must be finite and >= 0")
         if shape not in ("box", "disc"):
             raise ValueError("shape must be 'box' or 'disc'")
         if shape == "disc":
@@ -1016,6 +1021,7 @@ class UniformVolumeSource(_CountedSource):
         self._sampling = sampling
         self._mean_bias: float | None = None
         self._rate = float(rate)
+        self._temperature_ev = temperature_ev
         self._rng = as_generator(rng)
 
     def _draw_positions(self, num: int) -> Array:
@@ -1085,11 +1091,12 @@ class UniformVolumeSource(_CountedSource):
         if num == 0:
             return _empty(species)
         nvel = species.nvel
+        v_th = species.thermal_velocity_at(self._temperature_ev)
         weights = xp.full(num, species.weight)
         if self._sampling is None:
             positions = self._draw_positions(num)
             velocities = random_streams.normal(
-                0.0, species.thermal_velocity, size=(nvel, num), rng=self._rng
+                0.0, v_th, size=(nvel, num), rng=self._rng
             )
             if self.cylindrical:
                 # rings uniform in r, weighted ~ r: a uniform creation rate per volume
@@ -1112,7 +1119,7 @@ class UniformVolumeSource(_CountedSource):
                 self._rng, num, self._draw_positions, self._mean_bias
             )
             velocities, velocity_factors = self._sampling.sample_maxwellian(
-                self._rng, num, nvel, species.thermal_velocity
+                self._rng, num, nvel, v_th
             )
             weights = weights * position_factors * velocity_factors
         return positions, velocities, weights
@@ -1149,6 +1156,8 @@ class ProfiledVolumeSource(UniformVolumeSource):
         The generator of the positions; ``rng`` if None.
     sampling : ImportanceSampling, optional
         Importance sampling of the created markers.
+    temperature_ev : float, optional
+        Temperature of the created particles [eV]; the species' when None.
     """
 
     def __init__(
@@ -1161,9 +1170,16 @@ class ProfiledVolumeSource(UniformVolumeSource):
         rng: Any = None,
         pair_rng: Any = None,
         sampling: ImportanceSampling | None = None,
+        temperature_ev: float | None = None,
     ) -> None:
         """Initialize the profiled source; the table is normalized to a CDF."""
-        super().__init__(bounding_box, rate, rng=rng, sampling=sampling)
+        super().__init__(
+            bounding_box,
+            rate,
+            rng=rng,
+            sampling=sampling,
+            temperature_ev=temperature_ev,
+        )
         points = np.asarray(points, dtype=float)
         values = np.asarray(values, dtype=float)
         if points.ndim != 1 or points.shape != values.shape or points.size < 2:

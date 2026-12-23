@@ -6,6 +6,8 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- `UniformVolumeSource` and `ProfiledVolumeSource` take `temperature_ev`, the temperature of the
+  created particles; without it they have the species' own, as before.
 - `ParticleStore(track_ids=False)` keeps no marker ids: 8 bytes per marker less to store, sort,
   compact and send. `track_ids()` turns them on later (the stored markers get new ids),
   `tracks_ids` tells whether they are kept; reading `ids` without them is a `RuntimeError`.
