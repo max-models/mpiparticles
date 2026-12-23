@@ -503,6 +503,35 @@ def test_sources_with_alike_pair_generators_create_pairs_at_the_same_positions()
     )
 
 
+@pytest.mark.parametrize("profiled", [False, True])
+@pytest.mark.parametrize(
+    "sampling", [None, ImportanceSampling(temperature_ratio=2.0)], ids=["plain", "is"]
+)
+def test_a_volume_source_has_a_temperature_of_its_own(profiled, sampling) -> None:
+    species = Species(ndim=2, nvel=3, temperature_ev=10.0)
+    if profiled:
+        source = _cosine_source(rng=1, sampling=sampling, temperature_ev=2.5)
+    else:
+        box = BoundingBox(lower_bound=(0.0, 0.0), upper_bound=(1.0, 1.0))
+        source = UniformVolumeSource(
+            box, 4.0e5, rng=1, sampling=sampling, temperature_ev=2.5
+        )
+    _, velocities, weights = source.emit(1.0, species.info)
+    variance = np.sum(weights * velocities**2, axis=1) / np.sum(weights)
+    np.testing.assert_allclose(variance, 2.5 * constants.e / ELECTRON_MASS, rtol=0.02)
+
+
+def test_a_volume_source_is_cold_at_zero_and_refuses_no_temperature() -> None:
+    box = BoundingBox(lower_bound=(0.0, 0.0), upper_bound=(1.0, 1.0))
+    species = Species(ndim=2, nvel=3, temperature_ev=10.0)
+    source = UniformVolumeSource(box, 100.0, rng=1, temperature_ev=0.0)
+    _, velocities, _ = source.emit(1.0, species.info)
+    assert velocities.shape == (3, 100) and not np.any(velocities)
+    for temperature in (-1.0, np.nan, np.inf):
+        with pytest.raises(ValueError, match="temperature_ev must be finite"):
+            UniformVolumeSource(box, 1.0, temperature_ev=temperature)
+
+
 @pytest.mark.parametrize(
     ("points", "values"),
     [
