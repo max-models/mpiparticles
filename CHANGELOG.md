@@ -109,6 +109,8 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `ProfiledVolumeSource` in cylindrical `(x, r)` coordinates with a profile along r creates its
   `rate`. The rings were weighted by the mean radius of a uniform draw, so a profile `1 - r` on
   `[0, 1]` created 2/3 of the rate and a profile `r` 4/3 of it; the shape was right.
+- `ProfiledVolumeSource` keeps a peak of its profile that is narrower than its table: the points of
+  the profile are nodes of the table.
 - `ProfiledVolumeSource` refuses a profile with a NaN or an infinite entry (`ValueError`).
 - The guiding-centre CUDA kernels compile on a GPU: `guiding_centre.cuh` included `math.h`, which
   NVRTC does not have.

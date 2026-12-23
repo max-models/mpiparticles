@@ -1194,9 +1194,10 @@ class ProfiledVolumeSource(UniformVolumeSource):
         lower = bounding_box.lower_bound[axis]
         upper = bounding_box.upper_bound[axis]
         # the profile outside the box is not created
-        fine = np.linspace(
-            max(points[0], lower), min(points[-1], upper), _PROFILE_TABLE_SIZE
-        )
+        first, last = max(points[0], lower), min(points[-1], upper)
+        # with the profile's own points, so that a peak between two nodes is not lost
+        inside = points[(points > first) & (points < last)]
+        fine = np.union1d(np.linspace(first, last, _PROFILE_TABLE_SIZE), inside)
         density = np.interp(fine, points, values)
         cdf = np.concatenate(
             [[0.0], np.cumsum(0.5 * (density[1:] + density[:-1]) * np.diff(fine))]
@@ -1205,7 +1206,9 @@ class ProfiledVolumeSource(UniformVolumeSource):
             raise ValueError("profile has no weight inside the box")
         cdf /= cdf[-1]
         # the mean of the positions drawn: `_draw_positions` is uniform in each interval
-        self._profile_mean = float(np.sum(np.diff(cdf) * 0.5 * (fine[1:] + fine[:-1])))
+        self._mean = float(np.sum(np.diff(cdf) * 0.5 * (fine[1:] + fine[:-1])))
+        # a mean of zero (a profile symmetric about the axis) is only zero to round-off
+        self._has_mean_radius = self._mean > 1.0e-9 * max(abs(first), abs(last))
         self._axis = int(axis) % bounding_box.ndim
         self._table_x = xp.asarray(fine)
         self._table_cdf = xp.asarray(cdf)
@@ -1226,8 +1229,7 @@ class ProfiledVolumeSource(UniformVolumeSource):
         """Weight factors ``r / <r>`` of the rings, of mean 1 over the positions drawn."""
         if self._axis != 1:
             return super()._radial_factors(r)
-        mean = self._profile_mean
-        return r / mean if mean > 0.0 else xp.ones_like(r)
+        return r / self._mean if self._has_mean_radius else xp.ones_like(r)
 
 
 def cosine_profile(

@@ -502,13 +502,24 @@ def test_a_radial_profile_keeps_the_rate_and_the_shape(
     )
 
 
-def test_the_rate_of_a_peak_narrower_than_the_table_is_exact() -> None:
-    # one interval of the table is 2.4e-4: the peak lies between two of its points
+def test_a_peak_between_two_nodes_of_the_table_is_kept() -> None:
+    # the nodes of the uniform table are at 1.2207e-3 and 1.4648e-3
     box = BoundingBox(lower_bound=(0.0, 0.0), upper_bound=(1.0, 1.0))
-    points, values = [0.0, 1.0e-3, 1.3e-3, 1.6e-3, 1.0], [0.0, 0.0, 1.0, 0.0, 0.0]
+    points, values = [0.0, 1.3e-3, 1.35e-3, 1.4e-3, 1.0], [0.0, 0.0, 1.0, 0.0, 0.0]
     source = ProfiledVolumeSource(box, 2.0e5, points, values, axis=1, rng=3)
     r, weights = _emit_rings(source)
-    assert r.min() > 7.0e-4 and r.max() < 1.9e-3
+    assert r.min() >= 1.3e-3 and r.max() <= 1.4e-3
+    _assert_total_is_the_rate(r, weights)
+
+
+def test_the_mean_radius_is_that_of_the_table() -> None:
+    # the ramp fills one interval of the table, which is drawn uniformly: the mean is
+    # 5e-5, not the 3.3e-5 of the exact ramp
+    box = BoundingBox(lower_bound=(0.0, 0.0), upper_bound=(1.0, 1.0))
+    points, values = [0.0, 1.0e-4, 1.0], [1.0, 0.0, 0.0]
+    source = ProfiledVolumeSource(box, 2.0e5, points, values, axis=1, rng=3)
+    r, weights = _emit_rings(source)
+    assert np.mean(r) == pytest.approx(5.0e-5, rel=0.01)
     _assert_total_is_the_rate(r, weights)
 
 
@@ -549,10 +560,15 @@ def test_radial_profiles_pair_and_refuse_importance_sampling() -> None:
         sampled.emit(1.0, Species(ndim=2, nvel=3).info)
 
 
-def test_a_radial_profile_around_the_axis_keeps_unit_weights() -> None:
-    # as for a uniform source: there is no mean radius to weight by
-    box = BoundingBox(lower_bound=(0.0, -1.0), upper_bound=(1.0, 0.5))
-    source = ProfiledVolumeSource(box, 100.0, [-1.0, 0.5], [1.0, 1.0], axis=1)
+@pytest.mark.parametrize(
+    ("lower", "upper"), [(-1.0, 0.5), (-0.01, 0.01), (-0.02, 0.02), (-1.5, 1.5)]
+)
+def test_a_radial_profile_around_the_axis_keeps_unit_weights(lower, upper) -> None:
+    # as for a uniform source: there is no mean radius to weight by; the mean of a
+    # symmetric profile is zero only to round-off
+    box = BoundingBox(lower_bound=(0.0, lower), upper_bound=(1.0, upper))
+    points, values = cosine_profile(lower, upper)
+    source = ProfiledVolumeSource(box, 100.0, points, values, axis=1)
     assert np.array_equal(_emit_rings(source, 100)[1], np.ones(100))
 
 
@@ -633,6 +649,7 @@ def test_a_volume_source_is_cold_at_zero_and_refuses_no_temperature() -> None:
         ([0.0], [1.0]),
         ([0.0, 1.0], [1.0, np.nan]),
         ([0.0, np.inf], [1.0, 1.0]),
+        ([0.0, 1.0], [1.0, np.inf]),
     ],
 )
 def test_invalid_profiles_are_rejected(points, values) -> None:
