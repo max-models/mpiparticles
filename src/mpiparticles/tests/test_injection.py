@@ -631,6 +631,8 @@ def test_a_volume_source_is_cold_at_zero_and_refuses_no_temperature() -> None:
         ([1.0, 0.0], [1.0, 1.0]),
         ([0.0, 1.0], [0.0, 0.0]),
         ([0.0], [1.0]),
+        ([0.0, 1.0], [1.0, np.nan]),
+        ([0.0, np.inf], [1.0, 1.0]),
     ],
 )
 def test_invalid_profiles_are_rejected(points, values) -> None:

@@ -1187,6 +1187,8 @@ class ProfiledVolumeSource(UniformVolumeSource):
         values = np.asarray(values, dtype=float)
         if points.ndim != 1 or points.shape != values.shape or points.size < 2:
             raise ValueError("profile needs matching 1-D points and values (>= 2)")
+        if not (np.all(np.isfinite(points)) and np.all(np.isfinite(values))):
+            raise ValueError("profile points and values must be finite")
         if np.any(np.diff(points) <= 0.0) or np.any(values < 0.0):
             raise ValueError("profile points must increase and values be >= 0")
         lower = bounding_box.lower_bound[axis]
