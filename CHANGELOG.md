@@ -6,6 +6,8 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- `UniformVolumeSource` takes `pair_rng`, as `ProfiledVolumeSource` does: electron and ion sources with
+  position generators seeded alike create their markers at the same points.
 - `UniformVolumeSource` and `ProfiledVolumeSource` take `temperature_ev`, the temperature of the
   created particles; without it they have the species' own, as before.
 - `ReemissionSource` emits from a plane in 3-D (`y_range` and `z_range`).
