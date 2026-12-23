@@ -6,6 +6,7 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- `ReemissionSource` emits from a plane in 3-D (`y_range` and `z_range`).
 - `ParticleStore(track_ids=False)` keeps no marker ids: 8 bytes per marker less to store, sort,
   compact and send. `track_ids()` turns them on later (the stored markers get new ids),
   `tracks_ids` tells whether they are kept; reading `ids` without them is a `RuntimeError`.
