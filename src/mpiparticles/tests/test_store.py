@@ -423,6 +423,8 @@ def test_both_sorts_run_on_cupy_arrays():
         dead = rng.random(n) < 0.3
         alive = ~dead
         order = np.flatnonzero(alive)[np.argsort(keys[alive], kind="stable")]
+        # the keys of dead markers are ignored, also those out of range
+        keys = np.where(dead, np.where(rng.random(n) < 0.5, -5, 1000), keys)
         with fake_cupy_session():
             for num_keys in (None, 4):
                 store = ParticleStore(2, 3, capacity=40)
