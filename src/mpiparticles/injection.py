@@ -1349,12 +1349,14 @@ class ReemissionSource(_Source):
     current density, and every particle that returns to it is emitted again. This source
     emits, at ``position`` along x, as many particles as the wall has absorbed
     (``absorbed_weight()``, cumulative physical particles per unit area in 1-D, per unit
-    depth in 2-D) plus ``net_current_density / |q|`` per second and unit area: in 2-D
-    that is ``net_current_density / |q|`` times the length of ``y_range`` per unit depth.
+    depth in 2-D, their number in 3-D) plus ``net_current_density / |q|`` per second and
+    unit area: in 2-D that is ``net_current_density / |q|`` times the length of ``y_range``
+    per unit depth, in 3-D times the area of ``y_range`` and ``z_range``.
 
     The normal velocity component is drawn from the flux distribution of a Maxwellian
     at ``temperature_ev`` and points along ``direction``; the others are Gaussian. In
-    2-D the plane spans ``y_range``; in 1-D it is a point.
+    2-D the plane spans ``y_range``, in 3-D ``y_range`` and ``z_range``; in 1-D it is a
+    point.
 
     Parameters
     ----------
@@ -1369,10 +1371,12 @@ class ReemissionSource(_Source):
     temperature_ev : float, optional
         Temperature of the emission [eV]; the species' when None.
     y_range : tuple of float, optional
-        The y extent of a 2-D plane [m].
+        The y extent of a 2-D or 3-D plane [m].
     rng : generator, int or None
         The random generator, or a seed for a new one; None takes the
         process stream (`as_generator`).
+    z_range : tuple of float, optional
+        The z extent of a 3-D plane [m].
     """
 
     def __init__(
@@ -1384,21 +1388,25 @@ class ReemissionSource(_Source):
         temperature_ev: float | None = None,
         y_range: tuple[float, float] | None = None,
         rng: Any = None,
+        z_range: tuple[float, float] | None = None,
     ) -> None:
         """Initialize the emission plane."""
         if net_current_density < 0.0:
             raise ValueError("net_current_density must be a magnitude >= 0")
         if direction == 0.0:
             raise ValueError("direction must be +1 or -1")
-        if y_range is not None and y_range[1] <= y_range[0]:
-            raise ValueError("y_range must increase")
+        for name, bounds in (("y_range", y_range), ("z_range", z_range)):
+            if bounds is not None and bounds[1] <= bounds[0]:
+                raise ValueError(f"{name} must increase")
         self._position = float(position)
         self._absorbed_weight = absorbed_weight
         self._net_current_density = float(net_current_density)
         self._direction = 1.0 if direction > 0.0 else -1.0
         self._temperature_ev = temperature_ev
-        self._y_range = (
-            None if y_range is None else (float(y_range[0]), float(y_range[1]))
+        #: the extents along y and z, None where not given
+        self._ranges = tuple(
+            None if bounds is None else (float(bounds[0]), float(bounds[1]))
+            for bounds in (y_range, z_range)
         )
         self._rng = as_generator(rng)
         self._emitted_weight = 0.0
@@ -1411,7 +1419,7 @@ class ReemissionSource(_Source):
 
     @property
     def emitted_weight(self) -> float:
-        """Return the physical particles emitted so far [per unit area or depth]."""
+        """Return the physical particles emitted so far (per unit area in 1-D, depth in 2-D)."""
         return self._emitted_weight
 
     @property
@@ -1422,14 +1430,16 @@ class ReemissionSource(_Source):
     def emit(self, dt: float, species: MarkerSpecies) -> tuple[Array, Array, Array]:
         """Return the markers absorbed so far and the net emission of this step."""
         ndim = species.ndim
-        if ndim not in (1, 2):
-            raise ValueError("ReemissionSource is a point in 1-D or a line in 2-D")
         # markers carry particles per unit area in 1-D and per unit depth in 2-D
         extent = 1.0
-        if ndim == 2:
-            if self._y_range is None:
-                raise ValueError("a 2-D ReemissionSource needs a y_range")
-            extent = self._y_range[1] - self._y_range[0]
+        ranges: list[tuple[float, float]] = []
+        for name, bounds in zip(
+            ("y_range", "z_range"), self._ranges[: ndim - 1], strict=False
+        ):
+            if bounds is None:
+                raise ValueError(f"a {ndim}-D ReemissionSource needs a {name}")
+            ranges.append(bounds)
+            extent *= bounds[1] - bounds[0]
         self._elapsed += dt
         absorbed = 0.0 if self._absorbed_weight is None else self._absorbed_weight()
         net = self._net_current_density / abs(species.charge) * extent * self._elapsed
@@ -1442,9 +1452,8 @@ class ReemissionSource(_Source):
         v_th = species.thermal_velocity_at(self._temperature_ev)
         positions = xp.empty((ndim, num))
         positions[0] = self._position
-        if self._y_range is not None and ndim == 2:
-            low, high = self._y_range
-            positions[1] = low + (high - low) * self._rng.random(size=num)
+        for axis, (low, high) in enumerate(ranges, start=1):
+            positions[axis] = low + (high - low) * self._rng.random(size=num)
         velocities = random_streams.normal(
             0.0, v_th, size=(species.nvel, num), rng=self._rng
         )

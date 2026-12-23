@@ -8,6 +8,7 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - `UniformVolumeSource` and `ProfiledVolumeSource` take `temperature_ev`, the temperature of the
   created particles; without it they have the species' own, as before.
+- `ReemissionSource` emits from a plane in 3-D (`y_range` and `z_range`).
 - `ParticleStore(track_ids=False)` keeps no marker ids: 8 bytes per marker less to store, sort,
   compact and send. `track_ids()` turns them on later (the stored markers get new ids),
   `tracks_ids` tells whether they are kept; reading `ids` without them is a `RuntimeError`.
@@ -105,6 +106,10 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   2 ms against 4.4 ms for the radix argsort.
 
 ### Fixed
+- The guiding-centre CUDA kernels compile on a GPU: `guiding_centre.cuh` included `math.h`, which
+  NVRTC does not have.
+- Migrating a single float32 marker between ranks on a GPU no longer fails with
+  `cudaErrorMisalignedAddress`: the received ids are copied to an int64 address.
 - `ReemissionSource` in 2-D emits its net current per unit depth: `net_current_density /
   |q|` times the length of `y_range`. It left the length out, so a 4 cm line emitted 25
   times the set current density (0.75 instead of 0.03 A/m²).

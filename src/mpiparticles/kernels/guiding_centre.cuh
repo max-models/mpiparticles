@@ -13,7 +13,9 @@
 
 #pragma once
 
+#ifndef __CUDACC_RTC__  // NVRTC has no math.h: the functions are built in
 #include <math.h>
+#endif
 
 // dX/dt (dx, dy, dz) and dv_par/dt (dv) of a guiding centre: parallel motion, E x B,
 // grad-B and curvature drifts; the parallel electric and mirror forces.
