@@ -582,15 +582,13 @@ class ParticleStore:
                 raise ValueError(f"an alive key is outside 0 .. {num_keys - 1}")
             return starts[: num_keys + 1], order
         # CuPy: a radix sort of the keys, the dead in an extra key behind the others
-        alive_keys = keys[alive]
-        if alive_keys.size and (
-            int(alive_keys.min()) < 0 or int(alive_keys.max()) >= num_keys
-        ):
+        if bool((alive & ((keys < 0) | (keys >= num_keys))).any()):
             raise ValueError(f"an alive key is outside 0 .. {num_keys - 1}")
         # the radix sort takes one pass per byte of the key: the narrowest type that
         # holds 0 .. num_keys sorts several times faster than int64 (same order)
         narrow = _narrowest_key_dtype(num_keys)
-        binned = xp.where(alive, keys, num_keys).astype(narrow, copy=False)
+        behind = np.dtype(narrow).type(num_keys)
+        binned = xp.where(alive, keys.astype(narrow, copy=False), behind)
         sorted_keys, order = xp.algorithms.sort_by_key(binned)
         starts = xp.searchsorted(
             sorted_keys, xp.arange(num_keys + 1, dtype=narrow), side="left"
