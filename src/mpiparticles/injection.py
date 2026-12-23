@@ -1416,10 +1416,13 @@ class ReemissionSource(_Source):
         ndim = species.ndim
         # markers carry particles per unit area in 1-D and per unit depth in 2-D
         extent = 1.0
-        ranges = self._ranges[: ndim - 1]
-        for name, bounds in zip(("y_range", "z_range"), ranges, strict=False):
+        ranges: list[tuple[float, float]] = []
+        for name, bounds in zip(
+            ("y_range", "z_range"), self._ranges[: ndim - 1], strict=False
+        ):
             if bounds is None:
                 raise ValueError(f"a {ndim}-D ReemissionSource needs a {name}")
+            ranges.append(bounds)
             extent *= bounds[1] - bounds[0]
         self._elapsed += dt
         absorbed = 0.0 if self._absorbed_weight is None else self._absorbed_weight()
