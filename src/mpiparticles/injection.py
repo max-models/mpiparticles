@@ -1195,6 +1195,8 @@ class ProfiledVolumeSource(UniformVolumeSource):
         upper = bounding_box.upper_bound[axis]
         # the profile outside the box is not created
         first, last = max(points[0], lower), min(points[-1], upper)
+        if first >= last:
+            raise ValueError("profile has no weight inside the box")
         # with the profile's own points, so that a peak between two nodes is not lost
         inside = points[(points > first) & (points < last)]
         fine = np.union1d(np.linspace(first, last, _PROFILE_TABLE_SIZE), inside)

@@ -658,6 +658,14 @@ def test_invalid_profiles_are_rejected(points, values) -> None:
         ProfiledVolumeSource(box, 1.0, points=points, values=values)
 
 
+@pytest.mark.parametrize("axis", [0, 1])
+@pytest.mark.parametrize("points", [[0.0, 0.2], [0.0, 0.5], [1.0, 2.0], [2.0, 3.0]])
+def test_a_profile_outside_the_box_is_rejected(axis, points) -> None:
+    box = BoundingBox(lower_bound=(0.5, 0.5), upper_bound=(1.0, 1.0))
+    with pytest.raises(ValueError, match="no weight inside the box"):
+        ProfiledVolumeSource(box, 1.0, points, [1.0, 1.0], axis=axis)
+
+
 # Wall-driven sources
 
 
