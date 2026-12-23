@@ -106,6 +106,9 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   2 ms against 4.4 ms for the radix argsort.
 
 ### Fixed
+- `ProfiledVolumeSource` in cylindrical `(x, r)` coordinates with a profile along r creates its
+  `rate`. The rings were weighted by the mean radius of a uniform draw, so a profile `1 - r` on
+  `[0, 1]` created 2/3 of the rate and a profile `r` 4/3 of it; the shape was right.
 - The guiding-centre CUDA kernels compile on a GPU: `guiding_centre.cuh` included `math.h`, which
   NVRTC does not have.
 - Migrating a single float32 marker between ranks on a GPU no longer fails with

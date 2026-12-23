@@ -456,6 +456,106 @@ def test_cylindrical_volume_rings_are_weighted_by_radius() -> None:
         sampled.emit(1.0, species.info)
 
 
+def _emit_rings(source, num: int = 200_000) -> tuple[np.ndarray, np.ndarray]:
+    """Return the radii and weights of one step of ``source`` in (x, r)."""
+    species = Species(ndim=2, nvel=3)
+    source.cylindrical = True
+    assert species.inject(source, 1.0) == num
+    return species.positions[1], species.weights
+
+
+def _assert_total_is_the_rate(r: np.ndarray, weights: np.ndarray) -> None:
+    """The total equals the rate (one particle per marker) within 4 standard errors."""
+    error = np.std(r) / np.mean(r) / np.sqrt(r.size)
+    assert abs(np.sum(weights) / r.size - 1.0) < 4.0 * error
+
+
+@pytest.mark.parametrize("axis", [1, -1])
+@pytest.mark.parametrize(
+    ("lower", "points", "values"),
+    [
+        (0.0, [0.0, 1.0], [1.0, 0.0]),
+        (0.0, [0.0, 1.0], [0.0, 1.0]),
+        (0.0, [0.0, 0.5], [1.0, 1.0]),
+        (0.0, [0.0, 1.0], [1.0, 1.0]),
+        (0.5, [0.5, 1.0], [1.0, 0.0]),
+        (0.5, [0.0, 2.0], [2.0, 0.0]),
+    ],
+    ids=["falling", "rising", "half", "flat", "annulus", "wider-than-the-box"],
+)
+def test_a_radial_profile_keeps_the_rate_and_the_shape(
+    axis, lower, points, values
+) -> None:
+    box = BoundingBox(lower_bound=(0.0, lower), upper_bound=(1.0, 1.0))
+    source = ProfiledVolumeSource(box, 2.0e5, points, values, axis=axis, rng=3)
+    r, weights = _emit_rings(source)
+    _assert_total_is_the_rate(r, weights)
+    # the rate per volume follows the profile: its integral over r dr in each bin
+    edges = np.linspace(lower, 1.0, 11)
+    fine = np.linspace(lower, 1.0, 10_001)
+    density = np.interp(fine, points, values, right=0.0) * fine
+    cells = 0.5 * (density[1:] + density[:-1]) * np.diff(fine)
+    expected = np.histogram(0.5 * (fine[1:] + fine[:-1]), edges, weights=cells)[0]
+    created = np.histogram(r, edges, weights=weights)[0]
+    np.testing.assert_allclose(
+        created / np.sum(created), expected / np.sum(expected), atol=0.004
+    )
+
+
+def test_the_rate_of_a_peak_narrower_than_the_table_is_exact() -> None:
+    # one interval of the table is 2.4e-4: the peak lies between two of its points
+    box = BoundingBox(lower_bound=(0.0, 0.0), upper_bound=(1.0, 1.0))
+    points, values = [0.0, 1.0e-3, 1.3e-3, 1.6e-3, 1.0], [0.0, 0.0, 1.0, 0.0, 0.0]
+    source = ProfiledVolumeSource(box, 2.0e5, points, values, axis=1, rng=3)
+    r, weights = _emit_rings(source)
+    assert r.min() > 7.0e-4 and r.max() < 1.9e-3
+    _assert_total_is_the_rate(r, weights)
+
+
+def _cosine_source(**kwargs) -> ProfiledVolumeSource:
+    box = BoundingBox(lower_bound=(0.2, 0.0), upper_bound=(0.6, 1.0))
+    points, values = cosine_profile(0.2, 0.6)
+    return ProfiledVolumeSource(
+        box, rate=kwargs.pop("rate", 4.0e5), points=points, values=values, **kwargs
+    )
+
+
+def test_a_profile_along_x_weights_the_rings_by_radius() -> None:
+    source = _cosine_source(rng=1, rate=2.0e5)
+    r, weights = _emit_rings(source)
+    np.testing.assert_allclose(weights, 2.0 * r)
+
+
+def test_a_disc_in_the_meridional_plane_keeps_the_rate() -> None:
+    box = BoundingBox(lower_bound=(0.0, 0.5), upper_bound=(1.0, 1.5))
+    r, weights = _emit_rings(UniformVolumeSource(box, 2.0e5, rng=4, shape="disc"))
+    np.testing.assert_allclose(weights, r)
+    _assert_total_is_the_rate(r, weights)
+
+
+def test_radial_profiles_pair_and_refuse_importance_sampling() -> None:
+    box = BoundingBox(lower_bound=(0.0, 0.0), upper_bound=(1.0, 1.0))
+    profile = {"points": [0.0, 1.0], "values": [1.0, 0.0], "axis": 1}
+    made = [
+        _emit_rings(
+            ProfiledVolumeSource(box, 1000.0, rng=seed, pair_rng=9, **profile), 1000
+        )
+        for seed in (1, 2)
+    ]
+    assert np.array_equal(made[0], made[1])
+    sampled = ProfiledVolumeSource(box, 10.0, sampling=ImportanceSampling(), **profile)
+    sampled.cylindrical = True
+    with pytest.raises(NotImplementedError):
+        sampled.emit(1.0, Species(ndim=2, nvel=3).info)
+
+
+def test_a_radial_profile_around_the_axis_keeps_unit_weights() -> None:
+    # as for a uniform source: there is no mean radius to weight by
+    box = BoundingBox(lower_bound=(0.0, -1.0), upper_bound=(1.0, 0.5))
+    source = ProfiledVolumeSource(box, 100.0, [-1.0, 0.5], [1.0, 1.0], axis=1)
+    assert np.array_equal(_emit_rings(source, 100)[1], np.ones(100))
+
+
 def test_volume_source_with_sampling_preserves_the_rate() -> None:
     species = Species(ndim=2, nvel=2)
     box = BoundingBox(lower_bound=(0.0, 0.0), upper_bound=(1.0, 1.0))
@@ -468,14 +568,6 @@ def test_volume_source_with_sampling_preserves_the_rate() -> None:
     assert np.sum(w) == pytest.approx(1.0e5, rel=0.02)
     assert np.count_nonzero(positions[1] < 0.1) > 2 * np.count_nonzero(
         positions[1] > 0.9
-    )
-
-
-def _cosine_source(**kwargs) -> ProfiledVolumeSource:
-    box = BoundingBox(lower_bound=(0.2, 0.0), upper_bound=(0.6, 1.0))
-    points, values = cosine_profile(0.2, 0.6)
-    return ProfiledVolumeSource(
-        box, rate=kwargs.pop("rate", 4.0e5), points=points, values=values, **kwargs
     )
 
 
