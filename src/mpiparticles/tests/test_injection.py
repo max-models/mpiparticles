@@ -648,7 +648,7 @@ def test_reemission_checks() -> None:
 
 def test_reemission_from_a_plane_in_3d() -> None:
     # 0.03 A/m^2 over 4 cm x 2 cm, and what the wall absorbed: physical particles
-    electrons = Species(ndim=3, nvel=3, weight=10.0, temperature_ev=1.0)
+    electrons = Species(ndim=3, nvel=3, weight=1000.0, temperature_ev=1.0)
     y_range, z_range = (0.01, 0.05), (-0.01, 0.01)
     net = 0.03 * 0.04 * 0.02 / constants.e * 1.0e-6
     source = ReemissionSource(
@@ -661,8 +661,8 @@ def test_reemission_from_a_plane_in_3d() -> None:
         rng=1,
     )
     emitted = sum(electrons.inject(source, 1.0e-9) for _ in range(1000))
-    assert emitted == pytest.approx((net + 5.0e5) / 10.0, abs=1)
-    assert source.emitted_weight == pytest.approx(emitted * 10.0)
+    assert emitted == pytest.approx((net + 5.0e5) / 1000.0, abs=1)
+    assert source.emitted_weight == pytest.approx(emitted * 1000.0)
     x, *plane = electrons.positions
     assert np.all(x == 2e-6)
     for values, (low, high) in zip(plane, (y_range, z_range), strict=True):
