@@ -108,8 +108,8 @@ def _ids_from_rows(rows: Array, dtype: Any) -> Array:
     """Return the int64 ids from the last column (or two for float32) of ``rows``."""
     if _id_width(dtype) == 1:
         return rows[:, -1].copy().view(xp.int64)
-    words = xp.ascontiguousarray(rows[:, -2:]).view(xp.int32)
-    return xp.ascontiguousarray(words).view(xp.int64).reshape(-1)
+    # A copy even of a contiguous slice (one row): the ids must start at an int64 address.
+    return rows[:, -2:].copy(order="C").view(xp.int64).reshape(-1)
 
 
 def _pack_into(
