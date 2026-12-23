@@ -635,11 +635,49 @@ def test_reemission_checks() -> None:
         {"net_current_density": -1.0},
         {"direction": 0.0},
         {"y_range": (1.0, 0.0)},
+        {"z_range": (1.0, 1.0)},
     ):
         with pytest.raises(ValueError):
             ReemissionSource(position=0.0, **kwargs)
-    with pytest.raises(ValueError, match="point in 1-D"):
-        ReemissionSource(position=0.0).emit(1.0, Species(ndim=3, nvel=3).info)
+    box = Species(ndim=3, nvel=3).info
+    with pytest.raises(ValueError, match="3-D ReemissionSource needs a y_range"):
+        ReemissionSource(position=0.0, z_range=(0.0, 1.0)).emit(1.0, box)
+    with pytest.raises(ValueError, match="3-D ReemissionSource needs a z_range"):
+        ReemissionSource(position=0.0, y_range=(0.0, 1.0)).emit(1.0, box)
+
+
+def test_reemission_from_a_plane_in_3d() -> None:
+    # 0.03 A/m^2 over 4 cm x 2 cm, and what the wall absorbed: physical particles
+    electrons = Species(ndim=3, nvel=3, weight=10.0, temperature_ev=1.0)
+    y_range, z_range = (0.01, 0.05), (-0.01, 0.01)
+    net = 0.03 * 0.04 * 0.02 / constants.e * 1.0e-6
+    source = ReemissionSource(
+        position=2e-6,
+        absorbed_weight=lambda: 5.0e5,
+        net_current_density=0.03,
+        temperature_ev=4.0,
+        y_range=y_range,
+        z_range=z_range,
+        rng=1,
+    )
+    emitted = sum(electrons.inject(source, 1.0e-9) for _ in range(1000))
+    assert emitted == pytest.approx((net + 5.0e5) / 10.0, abs=1)
+    assert source.emitted_weight == pytest.approx(emitted * 10.0)
+    x, *plane = electrons.positions
+    assert np.all(x == 2e-6)
+    for values, (low, high) in zip(plane, (y_range, z_range), strict=True):
+        assert values.min() >= low and values.max() <= high
+        # uniform: the mean and the variance to four standard errors
+        unit = (values - low) / (high - low)
+        assert abs(unit.mean() - 0.5) < 4.0 / np.sqrt(12.0 * emitted)
+        assert abs(unit.var() - 1.0 / 12.0) < 4.0 / np.sqrt(180.0 * emitted)
+    assert abs(np.corrcoef(*plane)[0, 1]) < 4.0 / np.sqrt(emitted)
+    v = electrons.velocities
+    v_th = np.sqrt(4.0 * constants.e / ELECTRON_MASS)
+    assert np.all(v[0] > 0.0)
+    assert np.mean(v[0]) == pytest.approx(v_th * np.sqrt(np.pi / 2.0), rel=0.02)
+    assert np.std(v[1]) == pytest.approx(v_th, rel=0.02)
+    assert np.std(v[2]) == pytest.approx(v_th, rel=0.02)
 
 
 # Surfaces
