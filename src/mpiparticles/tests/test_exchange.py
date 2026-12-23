@@ -204,6 +204,16 @@ def test_ids_ride_in_the_float_rows_as_exact_bits(dtype):
     assert _unpack(store, rows, 1).shape == (5, 3)
 
 
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+@pytest.mark.parametrize("count", [1, 2])
+@pytest.mark.parametrize("width", [5, 6])
+def test_unpacked_ids_are_aligned(dtype, count, width):
+    """A single row is contiguous: its float32 id may start between two int64 addresses."""
+    ids = _ids_from_rows(xp.zeros((count, width), dtype=dtype), dtype)
+    data = getattr(ids.data, "ptr", None)
+    assert (ids.ctypes.data if data is None else data) % 8 == 0
+
+
 @pytest.mark.parametrize("dtype", [np.float16, np.int32, np.int64, np.complex64])
 def test_migration_refuses_dtypes_that_cannot_carry_an_int64_id(dtype):
     store = ParticleStore(1, 1, dtype=dtype)

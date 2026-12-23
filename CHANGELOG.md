@@ -103,6 +103,10 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   2 ms against 4.4 ms for the radix argsort.
 
 ### Fixed
+- The guiding-centre CUDA kernels compile on a GPU: `guiding_centre.cuh` included `math.h`, which
+  NVRTC does not have.
+- Migrating a single float32 marker between ranks on a GPU no longer fails with
+  `cudaErrorMisalignedAddress`: the received ids are copied to an int64 address.
 - `ReemissionSource` in 2-D emits its net current per unit depth: `net_current_density /
   |q|` times the length of `y_range`. It left the length out, so a 4 cm line emitted 25
   times the set current density (0.75 instead of 0.03 A/m²).
