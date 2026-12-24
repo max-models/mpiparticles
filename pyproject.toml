@@ -59,7 +59,7 @@ optional-dependencies.metal = [ "mlx; sys_platform == 'darwin' and platform_mach
 # without mpi4py, mpiparticles runs serially on maybempi's stand-in for mpi4py.MPI;
 # the tests that launch mpiexec need it
 optional-dependencies.mpi = [ "mpi4py" ]
-optional-dependencies.test = [ "mpiparticles[mesh]", "pytest", "pytest-cov" ]
+optional-dependencies.test = [ "mpiparticles[mesh]", "pytest", "pytest-cov", "simgeometry[clip]" ]
 urls.Source = "https://github.com/max-models/mpiparticles"
 
 [project.entry-points."cunumpy.kernels"]
