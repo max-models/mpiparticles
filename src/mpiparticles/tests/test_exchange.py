@@ -264,3 +264,35 @@ def test_migrate_all_refuses_stores_of_different_dimensions():
     deco = SimpleNamespace(size=2)
     with pytest.raises(ValueError, match="same ndim"):
         migrate_all([make_store(2), ParticleStore(2, 2)], deco)
+
+
+def test_migrate_on_one_rank_keeps_every_marker_and_its_columns():
+    store = make_store(4)
+    values = [
+        host(a)[..., :4].copy()
+        for a in (store.positions, store.velocities, store.weights, store.ids)
+    ]
+    deco = BoxDecomposition(None, [0.0], [10.0], [1])
+    assert migrate(store, deco) == (0, 0)
+    assert (store.length, store.num_alive) == (4, 4)
+    for old, new in zip(
+        values,
+        (store.positions, store.velocities, store.weights, store.ids),
+        strict=True,
+    ):
+        assert np.array_equal(host(new)[..., :4], old)
+    empty = ParticleStore(1, 1, id_allocator=IdAllocator(0, 1))
+    assert migrate(empty, deco) == (0, 0)
+    assert empty.length == 0
+
+
+def test_a_stale_leaver_mask_is_trusted_and_keeps_the_markers():
+    store = make_store(4)
+    before = host(store.positions[:, :4]).copy()
+    ids = row_ids(store).copy()
+    deco = BoxDecomposition(None, [0.0], [10.0], [1])
+    # rows 0, 1 and 3 are flagged although on this one-rank decomposition they are owned
+    mask = xp.asarray(np.array([True, True, False, True]))
+    assert migrate(store, deco, leavers=mask) == (3, 3)
+    assert np.array_equal(row_ids(store), ids)
+    assert np.array_equal(host(store.positions[:, :4]), before)

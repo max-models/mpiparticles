@@ -309,9 +309,78 @@ def sort_job() -> None:
         print(f"OK size={SIZE} sort")
 
 
+def traffic_job() -> None:
+    """Only the leavers cross the exchange: not the whole marker rows."""
+    import mpiparticles.exchange as exchange
+
+    deco = BoxDecomposition(COMM, [0.0] * 2, [1.0] * 2, PROC_SIZES, periodic=True)
+    rng = np.random.default_rng(90 + RANK)
+    low, high = deco.bounds()
+    count = 500
+    positions = np.empty((2, count))
+    positions[:, : count - 5] = rng.uniform(
+        np.asarray(low)[:, None], np.asarray(high)[:, None], (2, count - 5)
+    )
+    other = (RANK + 1) % SIZE
+    nlow, nhigh = deco.bounds(other)
+    positions[:, count - 5 :] = rng.uniform(
+        np.asarray(nlow)[:, None], np.asarray(nhigh)[:, None], (2, 5)
+    )
+    store = ParticleStore(2, 2, capacity=count, id_allocator=IdAllocator(RANK, SIZE))
+    store.add(xp.asarray(positions), xp.zeros((2, count)), weights=0.5)
+    records = []
+    original = exchange.mpa.migrate
+
+    def recording(*args, **kwargs):
+        destinations, *arrays = args
+        records.append((int(destinations.shape[0]), [tuple(a.shape) for a in arrays]))
+        return original(*args, **kwargs)
+
+    exchange.mpa.migrate = recording
+    try:
+        sent, received = migrate(store, deco)
+    finally:
+        exchange.mpa.migrate = original
+    assert len(records) == 1
+    rows, shapes = records[0]
+    assert rows == sent and rows <= 5, (rows, sent)
+    assert shapes == [(rows, 2 + 2 + 1 + 1)], shapes
+    total_sent = COMM.allreduce(sent)
+    assert total_sent > 0 and total_sent <= 5 * SIZE
+    assert global_count(store, COMM) == count * SIZE
+    if RANK == 0:
+        print(f"OK size={SIZE} traffic")
+
+
+def few_job() -> None:
+    """More ranks than markers, and a rank with no markers at all."""
+    deco = BoxDecomposition(COMM, [0.0, 0.0], [1.0, 1.0], PROC_SIZES, periodic=True)
+    one = ParticleStore(2, 2, capacity=4, id_allocator=IdAllocator(RANK, SIZE))
+    if RANK == 0:
+        one.add(
+            xp.asarray([[0.99], [0.01]]),
+            xp.asarray([[2.0], [-1.0]]),
+            xp.asarray([3.5]),
+        )
+    empty = ParticleStore(2, 2, id_allocator=IdAllocator(RANK, SIZE, next_id=RANK))
+    assert migrate(empty, deco) == (0, 0)
+    sent, received = migrate(one, deco)
+    assert COMM.allreduce(sent) == COMM.allreduce(received) == 1
+    ids = gather_columns(one.active_ids(), COMM, root=None)
+    assert ids.tolist() == [0]
+    if RANK == 0:
+        print(f"OK size={SIZE} few")
+
+
 def main() -> None:
     if os.environ.get("CUNUMPY_FAKE_CUPY") == "1":
         xp.mpi.set_mpi_cuda_aware(True)  # its device arrays are host memory
+    if "traffic" in sys.argv[1:]:
+        traffic_job()
+        return
+    if "few" in sys.argv[1:]:
+        few_job()
+        return
     if "sort" in sys.argv[1:]:
         sort_job()
         return

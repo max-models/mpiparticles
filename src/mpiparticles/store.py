@@ -639,6 +639,11 @@ class ParticleStore:
         if end <= start:
             return
         if type(self._positions) is np.ndarray:
+            # Load the kernel even when there is nothing to move, so a later first
+            # compaction does not pay for its load.
+            COMPACT_ROWS.host_kernel.kernel.selected()
+            if bool(self._alive[start:end].all()):
+                return
             out = np.empty(1, dtype=np.int64)
             COMPACT_ROWS(
                 self._positions,

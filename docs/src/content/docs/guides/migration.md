@@ -58,9 +58,10 @@ send. It
 4. marks the leavers dead locally (the next `compact` drops them) and appends the arrivals,
    keeping their ids.
 
-It returns the number of markers sent and received by this rank. With one rank it returns `(0, 0)`
-and makes no MPI call. Because new markers are appended, the storage may grow; take views again
-afterwards.
+It returns the number of markers sent and received by this rank. With one rank it still checks
+ownership (so the single-rank cost is comparable) but sends nothing and returns `(0, 0)` without
+an MPI call. Because new markers are appended, the storage may grow; take views again afterwards.
+`compact()` moves only the rows after dead ones and returns at once when every row is alive.
 
 With `leavers=mask` (a bool array over the stored rows, as the push kernels write), the migration
 takes the rows to send from the mask instead of testing every marker with `owned_mask`; dead

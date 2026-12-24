@@ -47,7 +47,8 @@ src/mpiparticles/
                        (boris_velocity, push_boris, relativistic_boris_velocity,
                         push_relativistic_boris, guiding_centre_rates,
                         guiding_centre_velocity, delta_weights (no Metal); counting_sort,
-                        gather_row and sort_rows (C++, Pyccel, NumPy) are host kernels)
+                        compact_rows, gather_row and sort_rows (C++, Pyccel, NumPy) are
+                        host kernels)
   tests/               pytest suite, plus _mpi_job.py run under mpiexec
 tutorials/             Jupyter notebooks, converted into the docs
 examples/owner_map.py  full example (BoxDecomposition owners), rendered into the docs
@@ -108,10 +109,11 @@ A typical PIC step on one rank (as picnic does it):
 5. **Boundaries.** The caller decides which markers are lost and calls
    `store.deactivate(mask)`; dead columns stay until `compact`.
 6. **Migrate.** `migrate(store, deco)` (collective): `_leavers` tests every column with
-   `owned_mask`, `owners` is evaluated only for the leavers, positions/velocities/weights
-   are packed into one float matrix and ids sent separately as int64 through
-   `mpiarray.migrate`; leavers are marked dead, arrivals appended with `add(..., ids=...)`,
-   which moves the allocator past them.
+   `owned_mask` (`PatchOwners` uses patchwork's compiled `owner_mask`), `owners` is
+   evaluated only for the leavers from their packed positions, positions/velocities/weights
+   and extra columns are packed into one float matrix and ids ride in its last column(s)
+   through `mpiarray.migrate`; leavers are marked dead, arrivals placed into those rows or
+   appended with `add(..., ids=...)`, which moves the allocator past them.
 7. **Tidy and sort.** `compact_if_needed()` (default: more than 25% dead), or
    `sort_by_key(cell_index, num_keys)` before a deposit: counting sort (Pyccel kernel
    `counting_sort`) for a dense key range or a given `num_keys` on the host, cunumpy's
@@ -155,7 +157,9 @@ CuPy. Moments, densities and `gather_columns` return NumPy arrays on the host.
   `next_id` setter.
 - A new domain decomposition → implement the `Decomposition` protocol in
   `decomposition.py`; `BoxDecomposition` is the template.
-- What `migrate` sends and how → `exchange.py`: `migrate`, `_leavers`.
+- What `migrate` sends and how → `exchange.py`: `migrate`, `_migrate`, `_leavers`,
+  `_pack_into`, `_place_arrivals`; compaction -> `store.py`: `compact`,
+  `kernels/compact_rows/`.
 - A new velocity moment or binning → `moments.py`: `moment_indices`, `moment_values`,
   `BinAxis`, `phase_space_density`.
 - Change the Boris scheme → the three block files `kernels/boris.py`,
