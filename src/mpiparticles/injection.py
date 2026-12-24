@@ -160,6 +160,8 @@ class _Source:
     """The flux fraction and `inject` shared by the sources."""
 
     _flux_fraction: float = 1.0
+    #: The generator, set by the constructor of every source.
+    _rng: Any
     #: The attributes a run changes, besides those of the base classes (`state`).
     _STATE: tuple[str, ...] = ()
 
