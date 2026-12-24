@@ -72,6 +72,13 @@ def test_more_ranks_than_markers_and_empty_stores(size):
 
 
 @pytest.mark.parametrize("size", [2, 3, 4])
+def test_3d_markers_cross_faces_and_corners(size):
+    result = run(size, "three-d")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"OK size={size} three-d" in result.stdout
+
+
+@pytest.mark.parametrize("size", [2, 3, 4])
 def test_bad_dtype_job(size):
     result = run(size, "bad-dtype")
     assert result.returncode == 0, result.stdout + result.stderr

@@ -372,6 +372,67 @@ def few_job() -> None:
         print(f"OK size={SIZE} few")
 
 
+def three_d_job() -> None:
+    """3D markers cross periodic faces and corners with their columns and ids."""
+    deco = BoxDecomposition(
+        COMM, [0.0, 0.0, 0.0], [1.0, 1.0, 1.0], PROC_SIZES + (1,), periodic=True
+    )
+    rng = np.random.default_rng(900 + RANK)
+    store = ParticleStore(
+        3,
+        3,
+        capacity=8,
+        id_allocator=IdAllocator(RANK, SIZE),
+        extra=("a", "b"),
+    )
+    count = 0 if RANK == SIZE - 1 else 80
+    positions = rng.uniform(0.0, 1.0, (3, count))
+    if count:
+        positions[0, :10] = [
+            0.0,
+            1.0,
+            -1e-9,
+            1.0 + 1e-9,
+            0.5,
+            0.5,
+            0.999999,
+            1e-9,
+            1.5,
+            -0.5,
+        ]
+        positions[1, :10] = [0.0, 1.0, 0.5, 0.5, 0.0, 1.0, 0.5, 0.5, 0.5, 0.5]
+        positions[2, :10] = [0.0, 1.0, 0.5, 0.5, 0.5, 0.5, 0.0, 1.0, 0.5, 0.5]
+    ids = store.add(
+        xp.asarray(positions),
+        xp.asarray(rng.normal(size=(3, count))),
+        weights=xp.ones(count),
+        extra={"a": xp.zeros(count), "b": xp.zeros(count)},
+    )
+    if count:
+        # ids were allocated by add: refresh the per-id columns from them
+        mine_ids = host(ids)
+        store.velocities[:, :count] = xp.asarray(velocity_of(mine_ids))
+        store.weights[:count] = xp.asarray(weight_of(mine_ids))
+        store.extra("a")[:count] = xp.asarray(-weight_of(mine_ids))
+        store.extra("b")[:count] = xp.asarray(2 * weight_of(mine_ids))
+    expected = set(gather_columns(store.active_ids(), COMM, root=None).tolist())
+    sent, received = migrate(store, deco)
+    assert COMM.allreduce(sent) == COMM.allreduce(received)
+    assert COMM.allreduce(sent) > 0
+    ids_after = gather_columns(store.active_ids(), COMM, root=None)
+    assert ids_after.size == len(expected) and set(ids_after.tolist()) == expected
+    alive = store.alive[: store.length]
+    assert bool(xp.all(~alive | deco.owned_mask(store.positions[:, : store.length])))
+    mine = host(store.active_ids())
+    assert np.unique(mine).size == mine.size
+    assert np.array_equal(host(store.active_weights()), weight_of(mine))
+    assert np.array_equal(host(store.active_velocities()), velocity_of(mine))
+    assert np.array_equal(host(store.active_extra("a")), -weight_of(mine))
+    assert np.array_equal(host(store.active_extra("b")), 2 * weight_of(mine))
+    if RANK == 0:
+        print(f"OK size={SIZE} three-d")
+
+
 def main() -> None:
     if os.environ.get("CUNUMPY_FAKE_CUPY") == "1":
         xp.mpi.set_mpi_cuda_aware(True)  # its device arrays are host memory
@@ -380,6 +441,9 @@ def main() -> None:
         return
     if "few" in sys.argv[1:]:
         few_job()
+        return
+    if "three-d" in sys.argv[1:]:
+        three_d_job()
         return
     if "sort" in sys.argv[1:]:
         sort_job()
