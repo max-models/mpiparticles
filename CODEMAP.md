@@ -46,8 +46,8 @@ src/mpiparticles/
                        <name>_numpy.py, <name>_cuda.cu, <name>_metal.py
                        (boris_velocity, push_boris, relativistic_boris_velocity,
                         push_relativistic_boris, guiding_centre_rates,
-                        guiding_centre_velocity, delta_weights (no Metal); counting_sort and gather_row have Pyccel and
-                        NumPy only)
+                        guiding_centre_velocity, delta_weights (no Metal); counting_sort,
+                        gather_row and sort_rows (C++, Pyccel, NumPy) are host kernels)
   tests/               pytest suite, plus _mpi_job.py run under mpiexec
 tutorials/             Jupyter notebooks, converted into the docs
 examples/owner_map.py  full example (BoxDecomposition owners), rendered into the docs
@@ -114,9 +114,10 @@ A typical PIC step on one rank (as picnic does it):
    which moves the allocator past them.
 7. **Tidy and sort.** `compact_if_needed()` (default: more than 25% dead), or
    `sort_by_key(cell_index, num_keys)` before a deposit: counting sort (Pyccel kernel
-   `counting_sort`) on the host, a radix `sort_by_key` from cunumpy on CuPy; returns where
-   each key's markers start. The rows are reordered in place through one scratch row
-   (`gather_row`, on the OpenMP threads, for the 8-byte rows on the host).
+   `counting_sort`) for a dense key range or a given `num_keys` on the host, cunumpy's
+   compiled radix `sort_by_key` otherwise and on CuPy; returns where each key's markers
+   start. On the host one `sort_rows` call reorders every field in place on the OpenMP
+   threads; on CuPy `gather_row` gathers one row at a time.
 8. **Diagnostics.** `velocity_moments`, `phase_space_density`, `global_count`,
    `gather_columns` (all collective, no MPI call when serial). `moment_values` feeds a grid
    deposit (mpifield's `Field.deposit_density`).
@@ -146,8 +147,8 @@ CuPy. Moments, densities and `gather_columns` return NumPy arrays on the host.
 
 - Change the storage layout, growth or compaction → `store.py`: `ParticleStore._allocate`,
   `reserve`, `compact`, `_keep_first`.
-- Sorting markers by cell → `store.py`: `sort_by_key`, `_counting_sort`, `_gather`;
-  `kernels/counting_sort/`.
+- Sorting markers by cell → `store.py`: `sort_by_key`, `_counting_sort`, `_sort_rows`,
+  `_gather`; `kernels/counting_sort/`, `kernels/sort_rows/`.
 - Checkpoint format → `store.py`: `StoreSnapshot`, `snapshot`, `restore`.
 - The plasmacoll collision interface → `store.py`: `as_marker_set`, `MarkerView`.
 - How ids are made unique / restored → `ids.py`: `IdAllocator.allocate`, `advance_past`,

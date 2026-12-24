@@ -62,14 +62,16 @@ all fields by it with a stable sort and drops the dead markers. Ids move as int6
 viewed as floats.
 
 When the keys are cell indices, pass their number: `starts = store.sort_by_key(keys, num_keys=...)`
-sorts with a counting sort, O(markers + keys), about twice as fast as the general radix
-argsort on the host, and returns where each key starts (the markers with key `k` are the columns
-`starts[k]:starts[k + 1]`). An alive key outside `0 .. num_keys - 1` raises `ValueError`; the keys
-of dead markers are ignored.
+sorts with a counting sort, O(markers + keys), and returns where each key starts (the markers
+with key `k` are the columns `starts[k]:starts[k + 1]`). An alive key outside
+`0 .. num_keys - 1` raises `ValueError`; the keys of dead markers are ignored. Without
+`num_keys`, a dense non-negative host key range picks the counting sort automatically;
+otherwise the general stable radix argsort runs (cunumpy's compiled host kernel on NumPy,
+or the GPU radix sort on CuPy).
 
-The fields are gathered in place, one component at a time, through one scratch row that is freed after
-the sort. A sort that leaves the capacity above twice the length gives storage back. Take the views
-again after a sort.
+On the host, one compiled `sort_rows` call reorders every field in place: positions,
+velocities, weights, ids and all extra rows, on the OpenMP threads. A sort that leaves the
+capacity above twice the length gives storage back. Take the views again after a sort.
 
 ## Alive markers
 
@@ -143,8 +145,8 @@ the store is used, because its methods make their temporary arrays there too.
 | Operation                       | NumPy                          | CuPy                                        |
 | ------------------------------- | ------------------------------ | ------------------------------------------- |
 | `compact`                       | compiled kernel, in place      | boolean selection on the GPU                |
-| `sort_by_key(keys)`             | radix argsort                  | radix sort on the GPU                       |
-| `sort_by_key(keys, num_keys=n)` | compiled counting sort         | radix sort with the narrowest key type      |
+| `sort_by_key(keys)`             | compiled radix argsort + one `sort_rows` pass (dense key range: counting sort) | radix sort on the GPU |
+| `sort_by_key(keys, num_keys=n)` | compiled counting sort + `sort_rows` | radix sort with the narrowest key type      |
 | `starts` of the sort            | NumPy array                    | NumPy array, copied from the GPU            |
 | `num_alive`                     | counts the `alive` flags       | the same, and waits for the GPU             |
 

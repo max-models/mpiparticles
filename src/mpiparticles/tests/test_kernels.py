@@ -675,3 +675,95 @@ extern "C" __global__ void run(Array2D<float> v, Array2D<float> k, Array2D<float
 
     expected = relativistic_boris_update(*wide, 0.25)
     np.testing.assert_allclose(relativistic, expected, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("implementation", ["cpp", "pyccel", "numpy"])
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+@pytest.mark.parametrize("columns", ["all", "sentinels"])
+def test_sort_rows_permutes_all_columns_in_place(implementation, dtype, columns):
+    from mpiparticles.kernels.sort_rows import kernel
+
+    host = kernel.host_kernel.kernel
+    if not host.available(implementation):
+        pytest.skip(f"no {implementation} version: {host.errors.get(implementation)}")
+    rng = np.random.default_rng(7)
+    end, capacity, ndim, nvel, nextra = 37, 50, 2, 3, 2
+    positions = rng.random((ndim, capacity)).astype(dtype)
+    velocities = rng.random((nvel, capacity)).astype(dtype)
+    weights = rng.random(capacity).astype(dtype)
+    order = rng.permutation(end).astype(np.int64)
+    if columns == "all":
+        ids = np.arange(capacity, dtype=np.int64) + 1_000
+        extra = rng.random((nextra, capacity)).astype(dtype)
+    else:
+        ids = np.array([9], dtype=np.int64)
+        extra = np.full((1, 1), 3.0, dtype=dtype)
+    before = (
+        positions.copy(),
+        velocities.copy(),
+        weights.copy(),
+        ids.copy(),
+        extra.copy(),
+        order.copy(),
+    )
+    host.get(implementation)(positions, velocities, weights, ids, extra, order)
+    assert np.array_equal(order, before[5])
+    np.testing.assert_array_equal(positions[:, :end], before[0][:, order])
+    np.testing.assert_array_equal(positions[:, end:], before[0][:, end:])
+    np.testing.assert_array_equal(velocities[:, :end], before[1][:, order])
+    np.testing.assert_array_equal(velocities[:, end:], before[1][:, end:])
+    np.testing.assert_array_equal(weights[:end], before[2][order])
+    np.testing.assert_array_equal(weights[end:], before[2][end:])
+    if columns == "all":
+        np.testing.assert_array_equal(ids[:end], before[3][order])
+        np.testing.assert_array_equal(ids[end:], before[3][end:])
+        np.testing.assert_array_equal(extra[:, :end], before[4][:, order])
+        np.testing.assert_array_equal(extra[:, end:], before[4][:, end:])
+    else:
+        np.testing.assert_array_equal(ids, before[3])
+        np.testing.assert_array_equal(extra, before[4])
+
+
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_sort_rows_openmp_threads_agree(dtype, tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    from mpiparticles.kernels.sort_rows import kernel
+
+    if not kernel.host_kernel.kernel.available("cpp"):
+        pytest.skip("no C++ version")
+    script = tmp_path / "rows.py"
+    script.write_text(
+        "import sys\n"
+        "import numpy as np\n"
+        "from mpiparticles.kernels.sort_rows import kernel\n"
+        "rng = np.random.default_rng(8)\n"
+        "end, capacity = 8000, 10000\n"
+        "positions = rng.random((2, capacity)).astype(float)\n"
+        "velocities = rng.random((3, capacity)).astype(float)\n"
+        "weights = rng.random(capacity)\n"
+        "ids = np.arange(capacity, dtype=np.int64) + 10\n"
+        "extra = rng.random((2, capacity))\n"
+        "order = rng.permutation(end).astype(np.int64)\n"
+        f"positions = positions.astype(np.{np.dtype(dtype).name})\n"
+        f"velocities = velocities.astype(np.{np.dtype(dtype).name})\n"
+        f"weights = weights.astype(np.{np.dtype(dtype).name})\n"
+        f"extra = extra.astype(np.{np.dtype(dtype).name})\n"
+        "kernel.host_kernel.kernel.get('cpp')(\n"
+        "    positions, velocities, weights, ids, extra, order\n"
+        ")\n"
+        "np.savez(sys.argv[1], positions=positions, velocities=velocities,\n"
+        "         weights=weights, ids=ids, extra=extra, order=order)\n"
+    )
+    outputs = []
+    for threads in (1, 2, 4):
+        target = tmp_path / f"rows{threads}.npz"
+        env = {**os.environ, "OMP_NUM_THREADS": str(threads)}
+        subprocess.run([sys.executable, str(script), str(target)], check=True, env=env)
+        with np.load(target) as saved:
+            outputs.append({name: saved[name] for name in saved.files})
+    for other in outputs[1:]:
+        for name in outputs[0]:
+            assert np.array_equal(other[name], outputs[0][name]), name

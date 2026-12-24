@@ -253,9 +253,68 @@ def extra_columns_job() -> None:
         print(f"OK size={SIZE} extra")
 
 
+def sort_job() -> None:
+    """Each rank sorts its own store by keys, keeping ids, columns and extras aligned."""
+    rng = np.random.default_rng(50 + RANK)
+    count = 300
+    store = ParticleStore(
+        2,
+        3,
+        capacity=320,
+        id_allocator=IdAllocator(RANK, SIZE),
+        extra=("a", "b"),
+    )
+    ids = store.add(
+        xp.asarray(rng.random((2, count))),
+        xp.asarray(rng.normal(size=(3, count))),
+        weights=xp.asarray(rng.random(count)),
+        extra={
+            "a": xp.asarray(rng.normal(size=count)),
+            "b": xp.asarray(rng.normal(size=count)),
+        },
+    )
+    ids_before = host(ids).copy()
+    for round_number in range(2):
+        if round_number:
+            dead = rng.random(store.length) < 0.2
+            store.deactivate(xp.asarray(dead))
+        alive = host(store.alive[: store.length]).copy()
+        keys = rng.integers(0, 7, store.length)
+        expected = np.flatnonzero(alive)[np.argsort(keys[alive], kind="stable")]
+        expected_ids = ids_before[expected]
+        expected_pos = host(store.positions)[:, expected]
+        expected_vel = host(store.velocities)[:, expected]
+        expected_w = host(store.weights)[expected]
+        expected_a = host(store.extra("a"))[expected]
+        expected_b = host(store.extra("b"))[expected]
+        if round_number:
+            starts = store.sort_by_key(xp.asarray(keys), num_keys=7)
+            assert host(starts).tolist() == [
+                0,
+                *np.cumsum(np.bincount(keys[alive], minlength=7)).tolist(),
+            ]
+        else:
+            assert store.sort_by_key(xp.asarray(keys)) is None
+        n = expected.size
+        assert store.length == n and store.num_alive == n
+        assert np.array_equal(host(store.ids[:n]), expected_ids)
+        assert np.array_equal(host(store.positions[:, :n]), expected_pos)
+        assert np.array_equal(host(store.velocities[:, :n]), expected_vel)
+        assert np.array_equal(host(store.weights[:n]), expected_w)
+        assert np.array_equal(host(store.extra("a")[:n]), expected_a)
+        assert np.array_equal(host(store.extra("b")[:n]), expected_b)
+        assert len(np.unique(expected_ids)) == n
+        ids_before = host(store.ids[:n]).copy()
+    if RANK == 0:
+        print(f"OK size={SIZE} sort")
+
+
 def main() -> None:
     if os.environ.get("CUNUMPY_FAKE_CUPY") == "1":
         xp.mpi.set_mpi_cuda_aware(True)  # its device arrays are host memory
+    if "sort" in sys.argv[1:]:
+        sort_job()
+        return
     if "extra" in sys.argv[1:]:
         extra_columns_job()
         return
