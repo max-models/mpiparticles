@@ -1,6 +1,6 @@
 ---
 title: Particle store
-description: Component-major marker storage with growth, compaction, sorting, checkpoints and a MarkerSet view.
+description: Component-major marker storage with growth, compaction, sorting, checkpoints, a marker-major view and GPU arrays.
 sidebar:
   order: 1
 ---
@@ -48,8 +48,9 @@ argsort on the host, and returns where each key starts (the markers with key `k`
 `starts[k]:starts[k + 1]`). An alive key outside `0 .. num_keys - 1` raises `ValueError`; the keys
 of dead markers are ignored.
 
-The fields are gathered in place, one component at a time, through one scratch row that is kept for
-the next sort: a sorted store holds one row more than its fields. Take the views again after a sort.
+The fields are gathered in place, one component at a time, through one scratch row that is freed after
+the sort. A sort that leaves the capacity above twice the length gives storage back. Take the views
+again after a sort.
 
 ## Alive markers
 
@@ -70,12 +71,66 @@ snapshot = store.snapshot()
 store.restore(snapshot)
 ```
 
-## The MarkerSet view
+## Marker-major view
 
-`store.as_marker_set()` returns a marker-major view that satisfies
-[plasmacoll](https://github.com/max-models/plasmacoll)'s `MarkerSet` protocol (mpiparticles does not import
-plasmacoll): `positions` is `(N, ndim)`, `velocities` `(N, nvel)`, `weights` `(N,)`, all transposed views
-of the storage, not copies. Updates such as the velocity changes of a collision land in the store.
-`remove(mask)` and `add(positions, velocities, weights)` work on the store. The view needs a
-store without dead rows, so it compacts when it is made and again when it is read after markers were
-deactivated.
+`store.as_marker_set()` returns a `MarkerView`: the same storage with one row per marker. It satisfies
+[plasmacoll](https://github.com/max-models/plasmacoll)'s `MarkerSet` protocol, so a collision operator can work
+on a store (mpiparticles does not import plasmacoll).
+
+| Member                                | Shape or arguments                  | Effect                                    |
+| ------------------------------------- | ----------------------------------- | ----------------------------------------- |
+| `positions`                           | `(N, ndim)`                         | transposed view of the storage            |
+| `velocities`                          | `(N, nvel)`                         | transposed view of the storage            |
+| `weights`                             | `(N,)`                              | view of the storage                       |
+| `remove(mask)`                        | bool mask `(N,)`                    | removes the flagged markers and compacts  |
+| `add(positions, velocities, weights)` | `(n, ndim)`, `(n, nvel)`, `(n,)`    | appends markers, copied into the storage  |
+
+The arrays are not copies: what is written into them lands in the store.
+
+```python
+import cunumpy as xp
+from mpiparticles import ParticleStore
+
+store = ParticleStore(ndim=1, nvel=3)
+store.add(xp.asarray([[0.1, 0.5, 0.9]]), xp.zeros((3, 3)))
+
+markers = store.as_marker_set()
+velocities = markers.velocities  # (3, 3)
+velocities[:, 0] += 2.0  # store.velocities[0, :3] is now 2
+
+markers.remove(xp.asarray([False, True, False]))
+markers.add(xp.asarray([[0.7]]), xp.zeros((1, 3)), xp.ones(1))
+velocities = markers.velocities  # read it again: the markers have moved
+```
+
+- **Read the properties again after `add` or `remove`.** Both can move markers or allocate new storage,
+  and an array taken before then shows other markers or none of the store's.
+- **The view has no dead markers.** When some were deactivated, the next access to the view compacts the
+  store. The columns move then, also for views of `store.positions` taken earlier.
+
+## GPU arrays
+
+Select the backend of `cunumpy` before making the store; the calls stay the same:
+
+```python
+import cunumpy as xp
+
+xp.set_backend("cupy", strict=True)  # or CUNUMPY_BACKEND=cupy in the environment
+```
+
+A store allocates its arrays on the backend selected at that moment. Keep that backend selected while
+the store is used, because its methods make their temporary arrays there too.
+
+| Operation                       | NumPy                          | CuPy                                        |
+| ------------------------------- | ------------------------------ | ------------------------------------------- |
+| `compact`                       | compiled kernel, in place      | boolean selection on the GPU                |
+| `sort_by_key(keys)`             | radix argsort                  | radix sort on the GPU                       |
+| `sort_by_key(keys, num_keys=n)` | compiled counting sort         | radix sort with the narrowest key type      |
+| `starts` of the sort            | NumPy array                    | NumPy array, copied from the GPU            |
+| `num_alive`                     | counts the `alive` flags       | the same, and waits for the GPU             |
+
+:::note[How far this is tested]
+The CI has no GPU: it runs the sorts on a stand-in for CuPy that computes on the CPU. On one NVIDIA GPU
+(RTX PRO 4000 laptop, CuPy 14.3, one rank) the sorts, `compact`, `snapshot`, `restore` and the
+marker-major view gave the same arrays as on NumPy, in float64 and float32, for 400,000 markers.
+:::
