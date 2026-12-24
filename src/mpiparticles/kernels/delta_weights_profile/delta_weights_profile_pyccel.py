@@ -63,5 +63,7 @@ def delta_weights_profile(
                 scaled = scaled * inverse_thermal[component]
                 square += scaled * scaled
             exponent = log_peak + log(density) - 0.5 * nvel * log(temperature)
-            exponent = exponent - 0.5 * square / temperature - log_f[marker]
-            out[marker] = -weights[marker] * expm1(exponent)
+            exponent = exponent - 0.5 * square / temperature
+            # (log_f in the assignment above would give a float32 marker's exponent
+            # another type, which Pyccel does not compile)
+            out[marker] = -weights[marker] * expm1(exponent - log_f[marker])

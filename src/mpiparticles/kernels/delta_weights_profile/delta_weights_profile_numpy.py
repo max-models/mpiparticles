@@ -27,7 +27,11 @@ def delta_weights_profile(
     for (amplitude, wavenumber, phase), (axis, kind, last) in zip(
         cosines, layout, strict=True
     ):
-        total += amplitude * np.cos(wavenumber * positions[axis].astype(float) + phase)
+        # (a dead marker's position may be anything)
+        with np.errstate(invalid="ignore"):
+            total += amplitude * np.cos(
+                wavenumber * positions[axis].astype(float) + phase
+            )
         if last:
             factors[kind] *= total
             total = np.ones(count)

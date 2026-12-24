@@ -126,11 +126,23 @@ class CosineProfile:
     def of_loading(
         cls, loading: InitialLoading, lower: Sequence[float], upper: Sequence[float]
     ) -> CosineProfile:
-        """Return the profiles of the markers of ``loading`` in the box.
+        """Return the profiles of the markers of ``loading`` in the box from ``lower`` to ``upper``.
 
         A ``jitter`` moves the markers after the density profile was drawn, which damps a
         cosine of wavenumber ``k`` by ``exp(-(k jitter L)^2 / 2)``; the temperature belongs to
         the final position and stays as it is.
+
+        Parameters
+        ----------
+        loading : plasma_params.InitialLoading
+            Its density and temperature perturbations are the cosines.
+        lower, upper : sequence of float, length ndim
+            The loading box.
+
+        Returns
+        -------
+        CosineProfile
+            Without a cosine where the loading has no perturbation.
         """
         return cls(
             lower,
@@ -152,6 +164,11 @@ class CosineProfile:
 
         ``(amplitude, wavenumber, phase)`` of each cosine for the position itself, and its
         ``(axis, 0 for the density or 1 for the temperature, 1 at the last of an axis)``.
+
+        Returns
+        -------
+        tuple of numpy.ndarray, shape (cosines, 3)
+            The float64 and the int64 table.
         """
         rows, layout = [], []
         for kind, cosines in enumerate((self.density, self.temperature)):
@@ -426,7 +443,8 @@ def delta_weights(
         raise ValueError(
             f"out must be ({count},) of {dtype}, got {out.shape}, {out.dtype}"
         )
-    if profile is None:
+    # (a compiled kernel takes no empty table, and without a cosine the profile is uniform)
+    if profile is None or not (profile.density or profile.temperature):
         if count:
             DELTA_WEIGHTS(
                 weights,

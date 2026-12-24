@@ -31,6 +31,7 @@ from mpiparticles import (
     maxwellian_log_f,
     sample_species,
 )
+from mpiparticles.delta_f import DELTA_WEIGHTS_PROFILE
 from mpiparticles.kernels.delta_weights.delta_weights_numpy import (
     delta_weights as numpy_kernel,
 )
@@ -529,9 +530,9 @@ def test_shifted_markers_carry_the_difference_of_the_profiles():
 
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
 def test_the_profiled_host_kernel_agrees_with_the_numpy_version(dtype):
+    """The compiled kernel itself: a call falls back to NumPy without a word."""
     markers, f0, profile = profiled(count=1001)
     x = markers.positions + 0.013  # some of them outside the box
-    got = profile_weights(markers, f0, profile, x, dtype)
     speeds = np.array(f0["thermal_speeds"])
     peak = np.log(f0["density"]) - np.sum(np.log(speeds)) - 1.5 * np.log(2 * np.pi)
     arrays = (markers.weights, x, markers.velocities, markers.log_f)
@@ -540,10 +541,16 @@ def test_the_profiled_host_kernel_agrees_with_the_numpy_version(dtype):
     numpy_profile_kernel(
         *arrays, np.array(f0["drift"]), 1 / speeds, peak, *profile.tables(), expected
     )
-    assert got.dtype == dtype
+    got = np.empty(1001, dtype)
+    DELTA_WEIGHTS_PROFILE.host_kernel.kernel.get("pyccel")(
+        *arrays, np.array(f0["drift"]), 1 / speeds, peak, *profile.tables(), got
+    )
     scale = np.maximum(np.abs(expected), arrays[0])
     tolerance = 1e-12 if dtype == np.float64 else 1e-6
-    assert np.max(np.abs(got - expected) / scale) < tolerance
+    called = profile_weights(markers, f0, profile, x, dtype)
+    assert called.dtype == dtype
+    for values in (got, called):
+        assert np.max(np.abs(values - expected) / scale) < tolerance
     assert np.abs(got / markers.weights).max() > 0.5
 
 
