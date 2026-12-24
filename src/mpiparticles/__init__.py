@@ -33,7 +33,12 @@ import scope_profiler as sp
 from mpiparticles._profiling import PROFILE_TAGS
 from mpiparticles.collective import gather_columns, global_count
 from mpiparticles.decomposition import BoxDecomposition, Decomposition
-from mpiparticles.delta_f import delta_weights, loading_log_f, maxwellian_log_f
+from mpiparticles.delta_f import (
+    CosineProfile,
+    delta_weights,
+    loading_log_f,
+    maxwellian_log_f,
+)
 from mpiparticles.exchange import keep_owned, migrate, migrate_all
 from mpiparticles.guiding_centre import (
     guiding_centre_push,
@@ -74,6 +79,7 @@ except PackageNotFoundError:  # not installed, e.g. run from a source tree
 __all__ = [
     "BinAxis",
     "BoxDecomposition",
+    "CosineProfile",
     "Decomposition",
     "IdAllocator",
     "ImportanceSampling",

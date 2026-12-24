@@ -1,7 +1,8 @@
 """Sampling the markers of a species at the start of a run.
 
 `sample_species` draws positions in a `LoadingRegion` with the density perturbation of
-`InitialLoading`, velocities from its drift, per-component temperatures and quiet start, and
+`InitialLoading`, velocities from its drift, per-component temperatures, temperature profile and
+quiet start, and
 the uniform marker weight derived from the species' weight or number density. It works per
 rank: with a `Decomposition` every rank builds the whole configured load from one shared
 stream and keeps the markers of its region, so the seed gives the same global markers on one
@@ -31,7 +32,7 @@ from plasma_params import (
 
 from mpiparticles._types import Array
 from mpiparticles.decomposition import Decomposition
-from mpiparticles.delta_f import loading_log_f
+from mpiparticles.delta_f import CosineProfile, loading_log_f
 from mpiparticles.sampling import quiet_start
 
 
@@ -102,7 +103,7 @@ class MarkerLoad:
     positions : array, shape (ndim, n)
         Positions in the loading box [m].
     velocities : array, shape (nvel, n)
-        Velocities [m/s]: drift plus the thermal spread.
+        Velocities [m/s]: drift plus the thermal spread, of the temperature at the position.
     weights : array, shape (n,)
         Physical particles per marker (uniform for a species).
     ids : array, shape (n,)
@@ -309,6 +310,10 @@ def sample_species(
         ids = ids[rank::size]
     drift = np.asarray(loading.drift_of(nvel), dtype=float)
     thermal = np.asarray(species.thermal_speeds(nvel), dtype=float)
+    if getattr(loading, "temperature_perturbations", ()):
+        # the temperature where the marker is now, after the profile and the jitter
+        _, heat = CosineProfile.of_loading(loading, lower, upper).factors(positions)
+        normals = normals * np.sqrt(heat)
     velocities = drift[:, None] + thermal[:, None] * normals
     if species.weight is not None:
         weight = float(species.weight)

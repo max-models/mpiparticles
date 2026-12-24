@@ -58,7 +58,10 @@ def _copies(args):
 
 def test_the_catalog_has_every_kernel():
     assert set(KERNELS) == set(KERNEL_NAMES)
-    assert set(KERNEL_NAMES) - set(METAL_KERNEL_NAMES) == {"delta_weights"}
+    assert set(KERNEL_NAMES) - set(METAL_KERNEL_NAMES) == {
+        "delta_weights",
+        "delta_weights_profile",
+    }
     with pytest.raises(KeyError, match="no Metal version"):
         metal_kernel("push_nothing")
 
@@ -106,6 +109,32 @@ def test_the_cuda_delta_weights_kernel_agrees(dtype):
     emulate_cuda_kernel(_instance("delta_weights", result), *result, n_threads=N)
     assert np.all(result[-1][::7] == 0.0) and np.any(result[-1] != 0.0)
     np.testing.assert_allclose(result[-1], expected[-1], rtol=10 * np.finfo(dtype).eps)
+
+
+@EMULATOR
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_the_cuda_delta_weights_profile_kernel_agrees(dtype):
+    rng = np.random.default_rng(9)
+    weights = rng.uniform(0.5, 2.0, N)
+    weights[::7] = 0.0
+    arrays = [weights, rng.uniform(-1, 2, (2, N)), rng.normal(size=(3, N))]
+    arrays.append(rng.normal(-3.0, 1.0, N))
+    background = [np.array([0.3, 0.0, 0.1]), np.array([1.1, 0.8, 1.0]), -2.0]
+    # two cosines of the density along x, one along y, and two of the temperature
+    cosines = np.array(
+        [[0.2, 6.0, 0.1], [0.3, 3.0, 0.0], [0.5, 2.0, 1.0], [0.4, 3.0, 0.2]]
+        + [[-0.3, 9.0, 0.0]]
+    )
+    layout = np.array([[0, 0, 0], [0, 0, 1], [1, 0, 1], [0, 1, 0], [0, 1, 1]])
+    args = [a.astype(dtype) for a in arrays] + background
+    args += [cosines, layout.astype(np.int64), np.zeros(N, dtype)]
+    expected = _copies(args)
+    KERNELS["delta_weights_profile"].host_kernel.kernel.python(*expected)
+    result = _copies(args)
+    kernel = _instance("delta_weights_profile", result)
+    emulate_cuda_kernel(kernel, *result, n_threads=N)
+    assert np.all(result[-1][::7] == 0.0) and np.any(result[-1] != 0.0)
+    np.testing.assert_allclose(result[-1], expected[-1], rtol=50 * np.finfo(dtype).eps)
 
 
 @EMULATOR

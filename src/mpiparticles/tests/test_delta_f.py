@@ -2,6 +2,7 @@
 
 import os
 import textwrap
+from dataclasses import replace
 from types import SimpleNamespace
 
 import cunumpy as xp
@@ -18,9 +19,11 @@ from plasma_params import (
     InitialLoading,
     RandomParams,
     Species,
+    TemperaturePerturbation,
 )
 
 from mpiparticles import (
+    CosineProfile,
     ImportanceSampling,
     ParticleStore,
     delta_weights,
@@ -30,6 +33,9 @@ from mpiparticles import (
 )
 from mpiparticles.kernels.delta_weights.delta_weights_numpy import (
     delta_weights as numpy_kernel,
+)
+from mpiparticles.kernels.delta_weights_profile.delta_weights_profile_numpy import (
+    delta_weights_profile as numpy_profile_kernel,
 )
 
 DENSITY = 1.0e14
@@ -393,6 +399,254 @@ def test_the_weights_on_the_device_are_those_of_the_host():
             )
             assert isinstance(dw, cupy.ndarray)
             np.testing.assert_allclose(cupy.asnumpy(dw)[::-1], host, rtol=0, atol=1e-13)
+        """
+    )
+    run_in_fake_cupy_subprocess(code, timeout=600)
+
+
+# --- a background with profiles of the density and the temperature ---------------------------
+
+BOX = Domain(ndim=2, lower_bound=[0.01, -0.02], upper_bound=[0.03, 0.01])
+PROFILES = InitialLoading(
+    drift=(1e5, 0.0, -2e5),
+    temperatures=("1 eV", "2 eV", "0.5 eV"),
+    quiet=True,
+    perturbations=(
+        DensityPerturbation(0.3),
+        DensityPerturbation(-0.2, mode=2, phase=0.4),
+        DensityPerturbation(0.5, axis=1),
+    ),
+    temperature_perturbations=(
+        TemperaturePerturbation(0.7, phase=0.3),
+        TemperaturePerturbation(0.1, mode=3),
+        TemperaturePerturbation(-0.4, mode=2, axis=1),
+    ),
+)
+
+
+def profiled(loading=PROFILES, count=COUNT, domain=BOX, nvel=3, seed=1):
+    """The markers of a load with profiles, its background and their profile."""
+    electrons = Species(
+        "e-", number_density=DENSITY, temperature="1 eV", loading=loading
+    )
+    markers = sample_species(
+        electrons, domain, count=count, nvel=nvel, rng=RandomParams(seed), log_f=True
+    )
+    box = (domain.lower_bound, domain.upper_bound)
+    f0 = background(electrons, nvel)
+    return markers, f0, CosineProfile.of_loading(loading, *box)
+
+
+def profile_weights(markers, f0, profile, positions=None, dtype=np.float64):
+    positions = markers.positions if positions is None else positions
+    arrays = (markers.weights, markers.velocities, markers.log_f, positions)
+    w, v, log_f, x = (xp.asarray(np.asarray(a, dtype=dtype)) for a in arrays)
+    return host(delta_weights(w, v, log_f, **f0, positions=x, profile=profile))
+
+
+def reference_factors(x):
+    """The profiles of `PROFILES` written out, at positions ``(2, n)``."""
+    u, v = 2 * np.pi * (x[0] - 0.01) / 0.02, 2 * np.pi * (x[1] + 0.02) / 0.03
+    density = 1 + 0.3 * np.cos(u) - 0.2 * np.cos(2 * u + 0.4)
+    density *= 1 + 0.5 * np.cos(v)
+    temperature = 1 + 0.7 * np.cos(u + 0.3) + 0.1 * np.cos(3 * u)
+    return density, temperature * (1 - 0.4 * np.cos(2 * v))
+
+
+@pytest.mark.parametrize("quiet", [True, False])
+@pytest.mark.parametrize("jitter", [0.0, 0.02])
+def test_a_load_equal_to_the_profiled_background_has_no_delta_f(quiet, jitter):
+    loading = replace(PROFILES, quiet=quiet, jitter=jitter)
+    markers, f0, profile = profiled(loading)
+    dw = profile_weights(markers, f0, profile)
+    assert np.abs(dw / markers.weights).max() < 1e-12
+    # the profile matters: the homogeneous background is another one
+    assert np.abs(weights_of(markers, f0) / markers.weights).max() > 0.5
+
+
+def test_log_f_of_profiles_is_the_formula():
+    rng = np.random.default_rng(6)
+    # also outside the box, where the cosines go on
+    x = rng.uniform(-1, 2, (2, 200)) * [[0.02], [0.03]] + [[0.01], [-0.02]]
+    speeds, drift = np.array([2.0, 1.0, 0.5]), np.array(PROFILES.drift)
+    v = rng.normal(size=(3, 200)) * speeds[:, None] + drift[:, None]
+    box = (BOX.lower_bound, BOX.upper_bound)
+    got = loading_log_f(PROFILES, xp.asarray(x), xp.asarray(v), *box, 3.0, speeds)
+    density, temperature = reference_factors(x)
+    f = 3.0 * density
+    for i in range(3):
+        variance = temperature * speeds[i] ** 2
+        f *= np.exp(-((v[i] - drift[i]) ** 2) / (2 * variance))
+        f /= np.sqrt(2 * np.pi * variance)
+    np.testing.assert_allclose(host(got), np.log(f), rtol=0, atol=1e-11)
+
+
+def test_the_markers_have_the_temperature_of_their_position():
+    # unequal temperatures per component, in bins along x and along y
+    loading = replace(PROFILES, perturbations=(), quiet=False, jitter=0.05)
+    markers, f0, _ = profiled(loading, count=2**18)
+    normalized = markers.velocities - np.array(f0["drift"])[:, None]
+    normalized /= np.array(f0["thermal_speeds"])[:, None]
+    _, temperature = reference_factors(markers.positions)
+    for axis, (lo, hi) in enumerate(((0.01, 0.03), (-0.02, 0.01))):
+        bins = np.floor(8 * (markers.positions[axis] - lo) / (hi - lo)).astype(int)
+        number = np.bincount(bins, minlength=8)
+        expected = np.bincount(bins, temperature, minlength=8) / number
+        for component in range(3):
+            measured = np.bincount(bins, normalized[component] ** 2, 8) / number
+            np.testing.assert_allclose(measured, expected, rtol=0.05)
+
+
+def test_shifted_markers_carry_the_difference_of_the_profiles():
+    # markers moved along x carry f(x - s): dw per bin is the integral of f - f0
+    shift, nbins, seeds = 0.004, 10, 8
+    lo, length = 0.01, 0.02
+    sums = np.zeros((seeds, nbins))
+    # f0 stays below twice the temperature of the markers that come to a place: hotter than
+    # that, the variance of f0/f is infinite
+    gentle = (TemperaturePerturbation(0.25), TemperaturePerturbation(-0.4, axis=1))
+    loading = replace(PROFILES, quiet=False, temperature_perturbations=gentle)
+    for seed in range(seeds):
+        markers, f0, profile = profiled(loading, seed=seed)
+        x = markers.positions.copy()
+        x[0] = lo + np.mod(x[0] + shift - lo, length)
+        dw = profile_weights(markers, f0, profile, x)
+        bins = np.floor(nbins * (x[0] - lo) / length).astype(int)
+        sums[seed] = np.bincount(bins, dw, nbins) / markers.weights.sum()
+    fine = lo + (np.arange(1000) + 0.5) * length / 1000
+
+    def along_x(x):
+        u = 2 * np.pi * (x - lo) / length
+        return 1 + 0.3 * np.cos(u) - 0.2 * np.cos(2 * u + 0.4)
+
+    expected = (along_x(fine - shift) - along_x(fine)).reshape(nbins, -1).mean(
+        1
+    ) / nbins
+    error = sums.std(axis=0, ddof=1) / seeds**0.5
+    assert np.all(np.abs(sums.mean(axis=0) - expected) < 5 * error)
+    assert np.abs(expected).max() > 20 * error.max()
+
+
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_the_profiled_host_kernel_agrees_with_the_numpy_version(dtype):
+    markers, f0, profile = profiled(count=1001)
+    x = markers.positions + 0.013  # some of them outside the box
+    got = profile_weights(markers, f0, profile, x, dtype)
+    speeds = np.array(f0["thermal_speeds"])
+    peak = np.log(f0["density"]) - np.sum(np.log(speeds)) - 1.5 * np.log(2 * np.pi)
+    arrays = (markers.weights, x, markers.velocities, markers.log_f)
+    arrays = [np.asarray(a, dtype=dtype) for a in arrays]
+    expected = np.empty(1001, dtype)
+    numpy_profile_kernel(
+        *arrays, np.array(f0["drift"]), 1 / speeds, peak, *profile.tables(), expected
+    )
+    assert got.dtype == dtype
+    scale = np.maximum(np.abs(expected), arrays[0])
+    tolerance = 1e-12 if dtype == np.float64 else 1e-6
+    assert np.max(np.abs(got - expected) / scale) < tolerance
+    assert np.abs(got / markers.weights).max() > 0.5
+
+
+def test_an_empty_profile_is_the_homogeneous_background():
+    markers, f0, _ = profiled(count=500)
+    empty = CosineProfile(BOX.lower_bound, BOX.upper_bound)
+    np.testing.assert_allclose(
+        profile_weights(markers, f0, empty), weights_of(markers, f0), rtol=1e-12
+    )
+
+
+def test_float32_markers_with_a_profile():
+    markers, f0, profile = profiled()
+    single = profile_weights(markers, f0, profile, dtype=np.float32)
+    # the documented round-off of dw / w
+    assert np.abs(single / markers.weights).max() < 1e-5
+
+
+def test_dead_and_missing_markers_with_a_profile():
+    markers, f0, profile = profiled(count=20)
+    weights = markers.weights.copy()
+    weights[::3] = 0.0
+    dead = replace(markers, weights=weights, log_f=np.where(weights == 0, np.nan, 0.0))
+    dw = profile_weights(dead, f0, profile)
+    assert np.all(dw[::3] == 0.0) and np.all(np.isfinite(dw)) and np.any(dw != 0.0)
+    none, f0, profile = profiled(count=0)
+    assert none.log_f.shape == (0,)
+    assert profile_weights(none, f0, profile).shape == (0,)
+
+
+def test_bad_profiles_are_refused():
+    box = ((0.0, 0.0), (1.0, 2.0))
+    half = TemperaturePerturbation(0.5)
+    with pytest.raises(ValueError, match="temperature cosines along axis 0 add up"):
+        CosineProfile(*box, temperature=(half, half))
+    with pytest.raises(ValueError, match="density cosines along axis 1 add up"):
+        CosineProfile(*box, density=(DensityPerturbation(0.6, axis=1),) * 2)
+    with pytest.raises(ValueError, match="along axis 2, the box has 2"):
+        CosineProfile(*box, temperature=(TemperaturePerturbation(0.1, axis=2),))
+    with pytest.raises(ValueError, match="needs a non-zero length"):
+        CosineProfile((0.0,), (0.0,), temperature=(half,))
+    with pytest.raises(ValueError, match="as many values"):
+        CosineProfile((0.0,), (1.0, 1.0))
+    # on two axes the factors multiply: both may be large
+    CosineProfile(*box, temperature=(half, TemperaturePerturbation(0.9, axis=1)))
+
+
+def test_a_profile_needs_the_positions_of_the_markers():
+    profile = CosineProfile((0.0,), (1.0,), temperature=(TemperaturePerturbation(0.5),))
+    w, v, f = xp.ones(3), xp.zeros((1, 3)), xp.zeros(3)
+    f0 = {"density": 1.0, "drift": (0.0,), "thermal_speeds": (1.0,)}
+    for positions, message in (
+        (None, "needs the positions"),
+        (xp.zeros((1, 2)), "needs the positions of the 3 markers"),
+        (xp.zeros((1, 3), dtype=np.float32), "in float64"),
+        (xp.zeros((2, 3)), "box has 1 axes"),
+        (xp.zeros(3), "box has 1 axes"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            delta_weights(w, v, f, **f0, positions=positions, profile=profile)
+    with pytest.raises(ValueError, match="needs the positions"):
+        maxwellian_log_f(v, **f0, profile=profile)
+    with pytest.raises(ValueError, match="needs the positions"):
+        maxwellian_log_f(v, **f0, positions=xp.zeros((1, 2)), profile=profile)
+
+
+@pytest.mark.skipif(emulation_compiler() is None, reason="no C++ compiler")
+def test_the_profiled_weights_on_the_device_are_those_of_the_host():
+    code = textwrap.dedent(
+        """
+        import numpy as np
+        from cunumpy.kernel_testing import fake_cupy_session
+
+        import cupy  # the fake CuPy, installed by importing cunumpy
+        from plasma_params import (
+            DensityPerturbation, InitialLoading, TemperaturePerturbation
+        )
+
+        from mpiparticles import CosineProfile, delta_weights, loading_log_f
+
+        rng = np.random.default_rng(3)
+        n = 60
+        x, v, w = rng.random((2, n)), rng.normal(size=(2, n)), rng.uniform(1, 2, n)
+        loading = InitialLoading(
+            perturbations=(DensityPerturbation(0.3), DensityPerturbation(0.2, axis=1)),
+            temperature_perturbations=(TemperaturePerturbation(0.6, mode=2),),
+        )
+        box = ((0.0, 0.0), (1.0, 1.0))
+        f0 = dict(density=2.0, drift=(0.0, 0.1), thermal_speeds=(1.0, 0.9))
+        moved = x + 0.1
+        profile = CosineProfile.of_loading(loading, *box)
+        log_f = loading_log_f(loading, x, v, *box, 2.0, (1.0, 0.9))
+        host = delta_weights(w, v, log_f, **f0, positions=moved, profile=profile)
+        assert np.abs(host).max() > 0.1
+        with fake_cupy_session():
+            gpu = [cupy.array(a) for a in (x, v, w, moved)]
+            log_f = loading_log_f(loading, gpu[0], gpu[1], *box, 2.0, (1.0, 0.9))
+            assert isinstance(log_f, cupy.ndarray)
+            dw = delta_weights(
+                gpu[2], gpu[1], log_f, **f0, positions=gpu[3], profile=profile
+            )
+            assert isinstance(dw, cupy.ndarray)
+            np.testing.assert_allclose(cupy.asnumpy(dw), host, rtol=0, atol=1e-12)
         """
     )
     run_in_fake_cupy_subprocess(code, timeout=600)
