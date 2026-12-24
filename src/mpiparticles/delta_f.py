@@ -170,7 +170,7 @@ def loading_log_f(
     if distribution is not None and distribution.kind != "maxwellian":
         raise NotImplementedError(
             "ln f of a load is available for a Maxwellian, not for "
-            f"{type(distribution).__name__}"
+            f"{distribution.kind!r}"
         )
     module = xp.get_array_module(positions)
     nvel = int(velocities.shape[0])

@@ -1,11 +1,17 @@
 """The control-variate weights and the logarithm of the loaded distribution."""
 
+import os
 import textwrap
+from types import SimpleNamespace
 
 import cunumpy as xp
 import numpy as np
 import pytest
-from cunumpy.kernel_testing import emulation_compiler, run_in_fake_cupy_subprocess
+from cunumpy.kernel_testing import (
+    emulation_compiler,
+    fake_cupy_session,
+    run_in_fake_cupy_subprocess,
+)
 from plasma_params import (
     DensityPerturbation,
     Domain,
@@ -29,6 +35,18 @@ from mpiparticles.kernels.delta_weights.delta_weights_numpy import (
 DENSITY = 1.0e14
 LENGTH = 0.02
 COUNT = 2**15
+
+
+@pytest.fixture(autouse=True)
+def emulated_kernels():
+    """Emulate the CUDA kernels when the suite runs on the fake CuPy."""
+    if os.environ.get("CUNUMPY_FAKE_CUPY") != "1":
+        yield
+        return
+    if emulation_compiler() is None:
+        pytest.skip("no C++ compiler to emulate the CUDA kernels")
+    with fake_cupy_session():
+        yield
 
 
 def host(array):
@@ -319,9 +337,9 @@ def test_arrays_that_do_not_fit_are_refused():
 
 
 def test_a_loading_that_is_no_maxwellian_is_refused():
-    distributions = pytest.importorskip("plasma_params.distributions")
-    loading = InitialLoading(distribution=distributions.Kappa(kappa=3.0))
-    with pytest.raises(NotImplementedError, match="Kappa"):
+    # a stand-in: plasma-params 0.2.0 has the Maxwellian only
+    loading = SimpleNamespace(distribution=SimpleNamespace(kind="kappa"))
+    with pytest.raises(NotImplementedError, match="kappa"):
         loading_log_f(
             loading, xp.zeros((1, 2)), xp.zeros((1, 2)), (0.0,), (1.0,), 1.0, (1.0,)
         )
