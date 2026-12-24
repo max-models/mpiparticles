@@ -78,7 +78,9 @@ capacity above twice the length gives storage back. Take the views again after a
 
 `active_positions()`, `active_velocities()`, `active_weights()` and `active_ids()` return copies of
 the alive markers (a direct contiguous copy when all markers are alive, a boolean-mask copy when
-some are dead); `set_active_positions`, `set_active_velocities` and `set_active_weights` write
+some are dead). Large host copies reuse a 1 MiB-rounded buffer once every view of an earlier copy
+is gone (at most four kept), so repeated calls avoid fresh page faults while each returned array
+stays independent; `set_active_positions`, `set_active_velocities` and `set_active_weights` write
 them back.
 
 ## Checkpoints

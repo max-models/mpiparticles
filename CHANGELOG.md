@@ -10,7 +10,10 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `active_positions()`, `active_velocities()`, `active_weights()`, `active_ids()` and
   `active_extra()` make one direct C-contiguous copy when every marker is alive instead of
   calling `compress` with a boolean mask; with dead markers the mask path is unchanged and
-  every accessor still returns an independent copy.
+  every accessor still returns an independent copy. Large host copies (at least 64 KiB)
+  round their buffer up to 1 MiB and keep at most four collected buffers (two per size) for
+  reuse, so repeated accessor calls avoid mapping and faulting fresh pages; a buffer is only
+  reused once every array and base view of it has been collected.
 
 ### Added
 - `sort_rows` host kernel (C++, Pyccel and NumPy fallback): one call reorders every marker
