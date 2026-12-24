@@ -556,3 +556,78 @@ def test_the_counting_sort_on_a_gpu_is_the_stable_sort_of_the_alive(num_keys):
         xp.set_backend(previous)
     counts = np.bincount(keys[alive], minlength=num_keys)
     np.testing.assert_array_equal(starts, [0, *np.cumsum(counts)])
+
+
+@pytest.mark.parametrize("dtype", [np.int64, np.float64])
+def test_sparse_keys_sort_by_the_radix_path_and_match_a_stable_sort(dtype):
+    rng = np.random.default_rng(13)
+    n = 5000
+    store = filled_store(n, capacity=n + 16)
+    dead = rng.random(n) < 0.2
+    store.deactivate(xp.asarray(dead))
+    keys = rng.choice(np.array([-1000, 0, 1, 1_000_000, 2**40]), n).astype(dtype)
+    if dtype is np.float64:
+        keys[dead] = np.inf  # dead keys are ignored
+    expected = _reference_sort(store, keys)
+    count = expected[2].size
+    assert store.sort_by_key(xp.asarray(keys)) is None
+    assert (store.length, store.num_alive) == (count, count)
+    assert np.array_equal(host(store.positions[:, :count]), expected[0])
+    assert np.array_equal(host(store.velocities[:, :count]), expected[1])
+    assert np.array_equal(host(store.weights[:count]), expected[2])
+    assert np.array_equal(host(store.ids[:count]), expected[3])
+
+
+def test_sort_by_key_on_zero_one_all_equal_and_sorted_keys():
+    empty = ParticleStore(2, 3)
+    assert empty.sort_by_key(xp.zeros(0, dtype=xp.int64)) is None
+    assert empty.length == 0
+
+    single = filled_store(1, capacity=4)
+    single_id = host(single.ids[:1]).copy()
+    single.sort_by_key(xp.asarray([7]))
+    assert single.length == 1 and np.array_equal(host(single.ids[:1]), single_id)
+
+    store = filled_store(6, capacity=16)
+    ids = host(store.ids[:6]).copy()
+    order = [0, 1, 2, 3, 4, 5]
+    store.sort_by_key(xp.asarray([4, 4, 4, 4, 4, 4]))
+    assert np.array_equal(host(store.ids[:6]), ids[order])
+    store.sort_by_key(xp.asarray(order))
+    assert np.array_equal(host(store.ids[:6]), ids[order])
+    store.sort_by_key(xp.asarray(order[::-1]))
+    assert np.array_equal(host(store.ids[:6]), ids[order[::-1]])
+
+
+@pytest.mark.parametrize("num_keys", [None, 7])
+def test_sort_by_key_accepts_fortran_ordered_and_read_only_keys(num_keys):
+    rng = np.random.default_rng(14)
+    n = 40
+    store = filled_store(n, capacity=64)
+    keys = np.asfortranarray(rng.integers(0, 7, n, dtype=np.int64))
+    expected = _reference_sort(store, keys)
+    keys.setflags(write=False)  # sorting must not write the caller's keys
+    if num_keys is not None:
+        starts = store.sort_by_key(xp.asarray(keys), num_keys=num_keys)
+        counts = np.bincount(keys, minlength=num_keys)
+        assert host(starts).tolist() == [0, *np.cumsum(counts).tolist()]
+    else:
+        assert store.sort_by_key(xp.asarray(keys)) is None
+    assert not keys.flags.writeable and keys.flags.f_contiguous
+    count = expected[2].size
+    assert np.array_equal(host(store.positions[:, :count]), expected[0])
+    assert np.array_equal(host(store.velocities[:, :count]), expected[1])
+    assert np.array_equal(host(store.weights[:count]), expected[2])
+    assert np.array_equal(host(store.ids[:count]), expected[3])
+
+
+def test_the_default_host_sort_kernels_are_compiled():
+    from cunumpy.kernel_testing import emulation_compiler
+
+    from mpiparticles.kernels.counting_sort import kernel as counting_sort
+    from mpiparticles.kernels.sort_rows import kernel as sort_rows
+
+    if emulation_compiler() is None:
+        pytest.skip("no C++ compiler")
+    assert sort_rows.selected() == "cpp"
+    assert counting_sort.selected() == "cpp"
