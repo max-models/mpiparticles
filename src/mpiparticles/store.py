@@ -758,8 +758,8 @@ class ParticleStore:
 
         In place, one row at a time through one scratch row: the sort needs that row
         on top of the storage, not a second set of it. Used on the device (and for
-        prefix orders that are not a full permutation): on the host Pyccel the rows
-        are gathered by the compiled kernel ``gather_row``, on all threads.
+        prefix orders that are not a full permutation); a host full permutation goes
+        through `_sort_rows` in one compiled call instead.
         """
         count = int(order.shape[0])
         fields = self._marker_fields()
