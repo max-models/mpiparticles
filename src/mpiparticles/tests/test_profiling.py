@@ -37,6 +37,9 @@ def test_enable_tags_turns_the_regions_on():
     assert names == {
         "mpiparticles.compact",
         "mpiparticles.migrate",
+        "mpiparticles.migrate.exchange",
+        "mpiparticles.migrate.leavers",
+        "mpiparticles.migrate.place",
         "mpiparticles.reserve",
         "user.step",
     }
