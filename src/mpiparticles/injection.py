@@ -1087,6 +1087,11 @@ class UniformVolumeSource(_CountedSource):
             return centre + xp.stack((radius * xp.cos(angle), radius * xp.sin(angle)))
         return lower + (upper - lower) * self._rng.random(size=(ndim, num))
 
+    def _radial_factors(self, r: Array) -> Array:
+        """Weight factors ``r / <r>`` of the rings, of mean 1 over the positions drawn."""
+        box = self._bounding_box
+        return radial_weight_factors(r, box.lower_bound[1], box.upper_bound[1])
+
     @property
     def shape(self) -> str:
         """Return the creation shape, ``"box"`` or ``"disc"``."""
@@ -1150,11 +1155,8 @@ class UniformVolumeSource(_CountedSource):
                 0.0, v_th, size=(nvel, num), rng=self._rng
             )
             if self.cylindrical:
-                # rings uniform in r, weighted ~ r: a uniform creation rate per volume
-                box = self._bounding_box
-                weights = weights * radial_weight_factors(
-                    positions[1], box.lower_bound[1], box.upper_bound[1]
-                )
+                # rings weighted ~ r: a creation rate per volume that follows the draw
+                weights = weights * self._radial_factors(positions[1])
         else:
             if self.cylindrical:
                 raise NotImplementedError(
@@ -1183,7 +1185,8 @@ class ProfiledVolumeSource(UniformVolumeSource):
     ``values`` at ``points`` (linear in between, zero outside) along ``axis`` and is
     uniform across the others. ``rate`` is the total over the box, so the profile only
     sets the shape: the ionization source of an axial-azimuthal ExB discharge is a
-    cosine in x, uniform in y (`cosine_profile`).
+    cosine in x, uniform in y (`cosine_profile`). In cylindrical ``(x, r)`` coordinates
+    that holds along r too: the rate per unit volume, not per radius, follows the profile.
 
     Sources whose ``pair_rng`` generators are seeded alike draw their positions from
     identical streams, so a pair of sources for an electron and an ion species creates
@@ -1235,23 +1238,33 @@ class ProfiledVolumeSource(UniformVolumeSource):
         values = np.asarray(values, dtype=float)
         if points.ndim != 1 or points.shape != values.shape or points.size < 2:
             raise ValueError("profile needs matching 1-D points and values (>= 2)")
+        if not (np.all(np.isfinite(points)) and np.all(np.isfinite(values))):
+            raise ValueError("profile points and values must be finite")
         if np.any(np.diff(points) <= 0.0) or np.any(values < 0.0):
             raise ValueError("profile points must increase and values be >= 0")
         lower = bounding_box.lower_bound[axis]
         upper = bounding_box.upper_bound[axis]
         # the profile outside the box is not created
-        fine = np.linspace(
-            max(points[0], lower), min(points[-1], upper), _PROFILE_TABLE_SIZE
-        )
+        first, last = max(points[0], lower), min(points[-1], upper)
+        if first >= last:
+            raise ValueError("profile has no weight inside the box")
+        # with the profile's own points, so that a peak between two nodes is not lost
+        inside = points[(points > first) & (points < last)]
+        fine = np.union1d(np.linspace(first, last, _PROFILE_TABLE_SIZE), inside)
         density = np.interp(fine, points, values)
         cdf = np.concatenate(
             [[0.0], np.cumsum(0.5 * (density[1:] + density[:-1]) * np.diff(fine))]
         )
         if cdf[-1] <= 0.0:
             raise ValueError("profile has no weight inside the box")
-        self._axis = int(axis)
+        cdf /= cdf[-1]
+        # the mean of the positions drawn: `_draw_positions` is uniform in each interval
+        self._mean = float(np.sum(np.diff(cdf) * 0.5 * (fine[1:] + fine[:-1])))
+        # a mean of zero (a profile symmetric about the axis) is only zero to round-off
+        self._has_mean_radius = self._mean > 1.0e-9 * max(abs(first), abs(last))
+        self._axis = int(axis) % bounding_box.ndim
         self._table_x = xp.asarray(fine)
-        self._table_cdf = xp.asarray(cdf / cdf[-1])
+        self._table_cdf = xp.asarray(cdf)
         self._position_rng = self._rng if pair_rng is None else as_generator(pair_rng)
 
     @property
@@ -1269,6 +1282,12 @@ class ProfiledVolumeSource(UniformVolumeSource):
             draws[self._axis], self._table_cdf, self._table_x
         )
         return positions
+
+    def _radial_factors(self, r: Array) -> Array:
+        """Weight factors ``r / <r>`` of the rings, of mean 1 over the positions drawn."""
+        if self._axis != 1:
+            return super()._radial_factors(r)
+        return r / self._mean if self._has_mean_radius else xp.ones_like(r)
 
 
 def cosine_profile(

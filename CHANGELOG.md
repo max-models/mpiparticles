@@ -109,6 +109,12 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   2 ms against 4.4 ms for the radix argsort.
 
 ### Fixed
+- `ProfiledVolumeSource` in cylindrical `(x, r)` coordinates with a profile along r creates its
+  `rate`. The rings were weighted by the mean radius of a uniform draw, so a profile `1 - r` on
+  `[0, 1]` created 2/3 of the rate and a profile `r` 4/3 of it; the shape was right.
+- `ProfiledVolumeSource` keeps a peak of its profile that is narrower than its table: the points of
+  the profile are nodes of the table.
+- `ProfiledVolumeSource` refuses a profile with a NaN or an infinite entry (`ValueError`).
 - `SurfaceSource` and `SurfaceConversionSource` emit out of the wall of a hole (a plate minus a disc), and
   `object_surface_segments` gives its normals into the hole. They pointed into the solid, so the markers
   started there and flew into it. The same holds for the plane section of a shape with inverted operands.
