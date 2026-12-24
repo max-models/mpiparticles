@@ -106,6 +106,9 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   2 ms against 4.4 ms for the radix argsort.
 
 ### Fixed
+- `SurfaceSource` and `SurfaceConversionSource` emit out of the wall of a hole (a plate minus a disc), and
+  `object_surface_segments` gives its normals into the hole. They pointed into the solid, so the markers
+  started there and flew into it. The same holds for the plane section of a shape with inverted operands.
 - `SurfaceSource` in cylindrical `(x, r)` coordinates emits from the part above the axis of a segment that
   crosses `r = 0`, such as the ends of a cylinder drawn as a mirrored polygon. They emitted nothing and were
   missing from `total_area` and `rate`. `SurfaceConversionSource` leaves out the outline on and below the

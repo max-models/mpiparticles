@@ -10,6 +10,10 @@ from scipy import constants
 from simgeometry.objects.aperture2d import Aperture2D
 from simgeometry.objects.circle import Circle
 from simgeometry.objects.polygon import Polygon
+from simgeometry.objects.polyline import Polyline
+from simgeometry.objects.rectangle import Rectangle
+from simgeometry.objects.sphere import Sphere
+from simgeometry.operations import Section, TransformedShape
 
 from mpiparticles import ParticleStore
 from mpiparticles.injection import (
@@ -737,6 +741,129 @@ def test_segments_have_outward_normals_for_either_orientation() -> None:
     assert len(circle) == 64
     with pytest.raises(TypeError):
         object_surface_segments(object())
+
+
+def _ring():
+    return Circle((0.0, 0.0), 1.0) - Circle((0.0, 0.0), 0.4)
+
+
+def _plate(*cut):
+    """Return a square of side 2 without the rectangle ``cut`` (midpoint, sides)."""
+    return Rectangle((0.0, 0.0), (2.0, 2.0)) - Rectangle(*cut)
+
+
+def _section(shape):
+    return Section(shape, z=0.0)
+
+
+def _sphere(radius: float, **options):
+    return Sphere((0.0, 0.0, 0.0), radius, **options)
+
+
+def _mirrored(shape):
+    return TransformedShape(shape, np.diag([-1.0, 1.0]), np.array([3.0, 0.0]))
+
+
+def _assert_normals_leave(shape, step: float) -> None:
+    """Assert that every normal of ``shape`` points from the solid to the outside."""
+    starts, ends, normals = map(
+        np.array, zip(*object_surface_segments(shape), strict=True)
+    )
+    middle = 0.5 * (starts + ends)
+    assert np.all(shape.contains_points((middle - step * normals).T))
+    assert not np.any(shape.contains_points((middle + step * normals).T))
+
+
+def test_the_wall_of_a_hole_emits_into_the_hole() -> None:
+    pytest.importorskip("shapely")
+    ring = _ring()
+    starts, ends, normals = map(
+        np.array, zip(*object_surface_segments(ring), strict=True)
+    )
+    middle = 0.5 * (starts + ends)
+    radius = np.hypot(*middle.T)
+    outwards = np.sum(normals * middle, axis=1) / radius
+    inner = radius < 0.7
+    assert inner.any() and not inner.all()
+    np.testing.assert_allclose(outwards, np.where(inner, -1.0, 1.0), rtol=0, atol=1e-9)
+
+    source = SurfaceSource(ring, 1.0, rng=1, offset=1e-4)
+    positions, velocities = source.sample(20_000, 1.0)
+    assert not np.any(ring.contains_points(positions))
+    radius = np.hypot(*positions)
+    # as many from the wall of the hole as its share of the perimeter
+    share = 0.4 / 1.4
+    error = np.sqrt(share * (1.0 - share) / radius.size)
+    assert abs(np.mean(radius < 0.7) - share) < 4.0 * error
+    # they fly away from the wall
+    radial = np.sum(positions * velocities, axis=0) / radius
+    assert np.mean(radial[radius < 0.7]) < 0.0 < np.mean(radial[radius > 0.7])
+
+
+def test_products_leave_the_wall_of_a_hole_into_the_hole() -> None:
+    pytest.importorskip("shapely")
+    source = SurfaceConversionSource(_ring(), "ions", 1.0, offset=1e-2, rng=1)
+    source.add_impacts(np.array([[0.41], [0.0]]), np.array([200.0]))
+    species = Species(ndim=2, nvel=3)
+    assert species.inject(source, 1.0) == 200
+    np.testing.assert_allclose(species.positions[0], 0.39, atol=1e-4)
+    assert np.all(species.velocities[0] < 0.0)
+
+
+@pytest.mark.parametrize(
+    ("shape", "loops"),
+    [
+        (lambda: _plate((0.0, 0.0), (1.0, 1.0)), 2),
+        (lambda: _plate((1.0, 0.0), (1.0, 0.5)), 1),
+        (lambda: _plate((0.0, 0.0), (0.5, 3.0)), 2),
+        (lambda: _mirrored(_plate((0.2, 0.1), (1.0, 1.0))), 2),
+    ],
+    ids=["square hole", "notch", "two pieces", "mirrored hole"],
+)
+def test_the_normals_of_a_cut_plate_leave_the_solid(shape, loops: int) -> None:
+    pytest.importorskip("shapely")
+    plate = shape()
+    assert len(plate.outlines()) == loops
+    _assert_normals_leave(plate, step=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("shape", "loops"),
+    [
+        (lambda: _section(_sphere(1.0) - _sphere(0.4)), 2),
+        (lambda: _section(_sphere(1.0, inverted=True)), 1),
+        (lambda: _section(_sphere(1.0, inverted=True) | _sphere(0.4)), 2),
+        (lambda: _section(_sphere(1.0) & _sphere(0.4, inverted=True)), 2),
+        (lambda: _mirrored(_section(_sphere(1.0, inverted=True) | _sphere(0.4))), 2),
+        (lambda: _mirrored(Circle((0.0, 0.0), 1.0, inverted=True)), 1),
+    ],
+    ids=["shell", "outside", "complement", "bounded", "mirrored", "circle"],
+)
+def test_the_normals_of_a_section_leave_the_solid(shape, loops: int) -> None:
+    section = shape()
+    assert len(section.outlines()) == loops
+    _assert_normals_leave(section, step=1e-3)
+
+
+def test_an_inverted_shell_has_the_opposite_normals() -> None:
+    shell = _section(_sphere(1.0) - _sphere(0.4))
+    complement = _section(_sphere(1.0, inverted=True) | _sphere(0.4))
+    for shape, sign in ((shell, 1.0), (complement, -1.0)):
+        starts, ends, normals = map(
+            np.array, zip(*object_surface_segments(shape), strict=True)
+        )
+        middle = 0.5 * (starts + ends)
+        radius = np.hypot(*middle.T)
+        outwards = np.sum(normals * middle, axis=1) / radius
+        assert np.all(sign * outwards[radius > 0.7] > 0.9)
+        assert np.all(sign * outwards[radius < 0.7] < -0.9)
+
+
+@pytest.mark.parametrize("step", [1, -1], ids=["forwards", "backwards"])
+def test_an_open_curve_has_the_normals_of_its_closed_polygon(step: int) -> None:
+    curve = Polyline([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)][::step])
+    for start, end, normal in object_surface_segments(curve):
+        assert np.dot(normal, 0.5 * (start + end) - [2 / 3, 1 / 3]) > 0.0
 
 
 def test_aperture_surface_excludes_domain_boundary_edges() -> None:

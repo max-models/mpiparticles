@@ -54,6 +54,7 @@ from methodcard import method
 from mpiarray.boundingbox import BoundingBox
 from scipy import constants
 from simgeometry.cylindrical import radial_weight_factors
+from simgeometry.operations import Section, TransformedShape
 
 from mpiparticles._types import Array
 from mpiparticles.sampling import ImportanceSampling, as_generator, flux_speeds
@@ -1462,8 +1463,14 @@ class ReemissionSource(_Source):
         return positions, velocities, xp.full(num, weight)
 
 
-def _polygon_segments(vertices: Array) -> list[tuple[Array, Array, Array]]:
-    """Return ``(start, end, outward_normal)`` for every edge of a 2-D polygon."""
+def _polygon_segments(
+    vertices: Array, *, ordered: bool = False
+) -> list[tuple[Array, Array, Array]]:
+    """Return ``(start, end, outward_normal)`` for every edge of a 2-D polygon.
+
+    The normals point out of the polygon, or, when it is ``ordered``, to the right of its
+    edges: out of a solid on their left, also for the clockwise loop of a hole.
+    """
     points = np.asarray(vertices, dtype=float)
     n = points.shape[0]
     # the shoelace sign gives the orientation, which fixes the outward side
@@ -1471,7 +1478,7 @@ def _polygon_segments(vertices: Array) -> list[tuple[Array, Array, Array]]:
         points[i, 0] * points[(i + 1) % n, 1] - points[(i + 1) % n, 0] * points[i, 1]
         for i in range(n)
     )
-    orientation = 1.0 if area2 > 0.0 else -1.0
+    orientation = 1.0 if ordered or area2 > 0.0 else -1.0
     segments = []
     for i in range(n):
         start = points[i]
@@ -1502,7 +1509,8 @@ def _object_surface_segments(obj: Any) -> list[tuple[Array, Array, Array]]:
         return _polygon_segments(ring[:-1])
     if hasattr(obj, "outlines"):
         # any other shape of simgeometry: its boundary loops, curves as polylines of
-        # chords at most a thousandth of the shape's size
+        # chords at most a thousandth of the shape's size, with the solid on their left;
+        # an open curve has no inside, and its normals point out of the closed polygon
         loops = obj.outlines()
         size = max(
             float(np.ptp(np.asarray(loop, dtype=float), axis=1).max()) for loop in loops
@@ -1510,9 +1518,22 @@ def _object_surface_segments(obj: Any) -> list[tuple[Array, Array, Array]]:
         return [
             segment
             for loop in obj.outlines(max_spacing=1.0e-3 * size)
-            for segment in _polygon_segments(np.asarray(loop, dtype=float).T)
+            for segment in _polygon_segments(
+                np.asarray(loop, dtype=float).T, ordered=getattr(obj, "closed", True)
+            )
         ]
     raise TypeError(f"Cannot sample the surface of {type(obj).__name__}")
+
+
+def _loops_include_inversion(obj: Any) -> bool:
+    """Whether the loops of ``obj`` bound its inverted region, not its plain geometry.
+
+    A plane section is contoured from the points it contains, so the loops of an inverted
+    one have the solid on their left already. The outlines of other shapes ignore it.
+    """
+    while isinstance(obj, TransformedShape):
+        obj = obj.source
+    return isinstance(obj, Section)
 
 
 def object_surface_segments(obj: Any) -> list[tuple[Array, Array, Array]]:
@@ -1520,8 +1541,9 @@ def object_surface_segments(obj: Any) -> list[tuple[Array, Array, Array]]:
 
     Supports polygons (``vertices``), apertures (two polygons), circles
     (``midpoint``/``radius``, approximated by 64 chords) and any other shape with
-    simgeometry's ``outlines()`` (its loops as polylines), such as an emitter tip. The normals of an inverted object point into its geometry, which is
-    where its outside is.
+    simgeometry's ``outlines()`` (its loops as polylines), such as an emitter tip or a
+    difference of shapes. The normals of a hole's wall point into the hole, and those of
+    an inverted object into its geometry, which is where its outside is.
 
     Parameters
     ----------
@@ -1534,7 +1556,7 @@ def object_surface_segments(obj: Any) -> list[tuple[Array, Array, Array]]:
         ``(start, end, outward_normal)`` of every segment.
     """
     segments = _object_surface_segments(obj)
-    if getattr(obj, "inverted", False):
+    if getattr(obj, "inverted", False) and not _loops_include_inversion(obj):
         segments = [(start, end, -normal) for start, end, normal in segments]
     return segments
 
