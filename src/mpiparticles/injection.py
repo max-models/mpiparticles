@@ -43,6 +43,7 @@ Examples
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -54,6 +55,7 @@ from methodcard import method
 from mpiarray.boundingbox import BoundingBox
 from scipy import constants
 from simgeometry.cylindrical import radial_weight_factors
+from simgeometry.operations import Section, TransformedShape
 
 from mpiparticles._types import Array
 from mpiparticles.sampling import ImportanceSampling, as_generator, flux_speeds
@@ -159,6 +161,46 @@ class _Source:
     """The flux fraction and `inject` shared by the sources."""
 
     _flux_fraction: float = 1.0
+    #: The generator, set by the constructor of every source.
+    _rng: Any
+    #: The attributes a run changes, besides those of the base classes (`state`).
+    _STATE: tuple[str, ...] = ()
+
+    @classmethod
+    def _state_names(cls) -> list[str]:
+        return [name for base in cls.__mro__ for name in vars(base).get("_STATE", ())]
+
+    def state(self) -> dict[str, Any]:
+        """Return a copy of what emitting has changed: the counters and remainders.
+
+        With `set_state` and the state of `generators` a source built with the
+        same arguments goes on as this one.
+        """
+        return {
+            name: copy.deepcopy(getattr(self, name)) for name in self._state_names()
+        }
+
+    def set_state(self, state: dict[str, Any]) -> None:
+        """Go on from a `state` of a source of this class.
+
+        Raises
+        ------
+        ValueError
+            If the state is of another class of source.
+        """
+        names = self._state_names()
+        if set(state) != set(names):
+            raise ValueError(
+                f"a state of {sorted(state)} does not fit a {type(self).__name__}, "
+                f"which has {sorted(names)}"
+            )
+        for name in names:
+            setattr(self, name, copy.deepcopy(state[name]))
+
+    @property
+    def generators(self) -> list[Any]:
+        """Return the random generators the source draws from (perhaps shared ones)."""
+        return [self._rng]
 
     @property
     def flux_fraction(self) -> float:
@@ -225,6 +267,7 @@ class _CountedSource(_Source):
     """A source at a fixed rate that carries its fractional marker."""
 
     _marker_remainder: float = 0.0
+    _STATE = ("_marker_remainder",)
 
     def _count(self, exact_per_step: float) -> int:
         """Markers of this step for ``exact_per_step`` new ones, carrying the remainder."""
@@ -276,6 +319,8 @@ class PlanarFluxInjector1D(_CountedSource):
     sampling : ImportanceSampling, optional
         Importance sampling of the injected markers.
     """
+
+    _STATE = ("_next_direction", "_next_thermalization_direction")
 
     def __init__(
         self,
@@ -456,6 +501,8 @@ class PlanarFluxInjector2D(_CountedSource):
 
     #: Axisymmetric (x, r) source: a disc or annulus at x = x_source, emitting rings.
     cylindrical = False
+
+    _STATE = ("_next_direction", "_next_thermalization_direction", "_mean_bias")
 
     def __init__(
         self,
@@ -708,6 +755,8 @@ class PlanarFluxInjector3D(_CountedSource):
     rethermalize : bool
         Whether a code resamples the velocities of markers crossing the plane.
     """
+
+    _STATE = ("_next_direction", "_next_thermalization_direction")
 
     def __init__(
         self,
@@ -994,6 +1043,8 @@ class UniformVolumeSource(_CountedSource):
     #: Axisymmetric (x, r) source: ``rate`` is the total rate [1/s] in the annulus.
     cylindrical = False
 
+    _STATE = ("_rate", "_mean_bias")
+
     def __init__(
         self,
         bounding_box: BoundingBox,
@@ -1033,6 +1084,11 @@ class UniformVolumeSource(_CountedSource):
         self._rng = as_generator(rng)
         self._position_rng = self._rng if pair_rng is None else as_generator(pair_rng)
 
+    @property
+    def generators(self) -> list[Any]:
+        """Return the generators of the velocities and of the positions."""
+        return [self._rng, self._position_rng]
+
     def _draw_positions(self, num: int) -> Array:
         """Uniform positions ``(ndim, num)`` in the creation box (or its disc)."""
         ndim = self._bounding_box.ndim
@@ -1044,6 +1100,11 @@ class UniformVolumeSource(_CountedSource):
             centre = 0.5 * (lower + upper)
             return centre + xp.stack((radius * xp.cos(angle), radius * xp.sin(angle)))
         return lower + (upper - lower) * self._position_rng.random(size=(ndim, num))
+
+    def _radial_factors(self, r: Array) -> Array:
+        """Weight factors ``r / <r>`` of the rings, of mean 1 over the positions drawn."""
+        box = self._bounding_box
+        return radial_weight_factors(r, box.lower_bound[1], box.upper_bound[1])
 
     @property
     def shape(self) -> str:
@@ -1108,11 +1169,8 @@ class UniformVolumeSource(_CountedSource):
                 0.0, v_th, size=(nvel, num), rng=self._rng
             )
             if self.cylindrical:
-                # rings uniform in r, weighted ~ r: a uniform creation rate per volume
-                box = self._bounding_box
-                weights = weights * radial_weight_factors(
-                    positions[1], box.lower_bound[1], box.upper_bound[1]
-                )
+                # rings weighted ~ r: a creation rate per volume that follows the draw
+                weights = weights * self._radial_factors(positions[1])
         else:
             if self.cylindrical:
                 raise NotImplementedError(
@@ -1141,7 +1199,8 @@ class ProfiledVolumeSource(UniformVolumeSource):
     ``values`` at ``points`` (linear in between, zero outside) along ``axis`` and is
     uniform across the others. ``rate`` is the total over the box, so the profile only
     sets the shape: the ionization source of an axial-azimuthal ExB discharge is a
-    cosine in x, uniform in y (`cosine_profile`).
+    cosine in x, uniform in y (`cosine_profile`). In cylindrical ``(x, r)`` coordinates
+    that holds along r too: the rate per unit volume, not per radius, follows the profile.
 
     Parameters
     ----------
@@ -1189,23 +1248,33 @@ class ProfiledVolumeSource(UniformVolumeSource):
         values = np.asarray(values, dtype=float)
         if points.ndim != 1 or points.shape != values.shape or points.size < 2:
             raise ValueError("profile needs matching 1-D points and values (>= 2)")
+        if not (np.all(np.isfinite(points)) and np.all(np.isfinite(values))):
+            raise ValueError("profile points and values must be finite")
         if np.any(np.diff(points) <= 0.0) or np.any(values < 0.0):
             raise ValueError("profile points must increase and values be >= 0")
         lower = bounding_box.lower_bound[axis]
         upper = bounding_box.upper_bound[axis]
         # the profile outside the box is not created
-        fine = np.linspace(
-            max(points[0], lower), min(points[-1], upper), _PROFILE_TABLE_SIZE
-        )
+        first, last = max(points[0], lower), min(points[-1], upper)
+        if first >= last:
+            raise ValueError("profile has no weight inside the box")
+        # with the profile's own points, so that a peak between two nodes is not lost
+        inside = points[(points > first) & (points < last)]
+        fine = np.union1d(np.linspace(first, last, _PROFILE_TABLE_SIZE), inside)
         density = np.interp(fine, points, values)
         cdf = np.concatenate(
             [[0.0], np.cumsum(0.5 * (density[1:] + density[:-1]) * np.diff(fine))]
         )
         if cdf[-1] <= 0.0:
             raise ValueError("profile has no weight inside the box")
-        self._axis = int(axis)
+        cdf /= cdf[-1]
+        # the mean of the positions drawn: `_draw_positions` is uniform in each interval
+        self._mean = float(np.sum(np.diff(cdf) * 0.5 * (fine[1:] + fine[:-1])))
+        # a mean of zero (a profile symmetric about the axis) is only zero to round-off
+        self._has_mean_radius = self._mean > 1.0e-9 * max(abs(first), abs(last))
+        self._axis = int(axis) % bounding_box.ndim
         self._table_x = xp.asarray(fine)
-        self._table_cdf = xp.asarray(cdf / cdf[-1])
+        self._table_cdf = xp.asarray(cdf)
 
     def _draw_positions(self, num: int) -> Array:
         """Positions ``(ndim, num)``: the inverse CDF along ``axis``, uniform elsewhere."""
@@ -1217,6 +1286,12 @@ class ProfiledVolumeSource(UniformVolumeSource):
             draws[self._axis], self._table_cdf, self._table_x
         )
         return positions
+
+    def _radial_factors(self, r: Array) -> Array:
+        """Weight factors ``r / <r>`` of the rings, of mean 1 over the positions drawn."""
+        if self._axis != 1:
+            return super()._radial_factors(r)
+        return r / self._mean if self._has_mean_radius else xp.ones_like(r)
 
 
 def cosine_profile(
@@ -1282,6 +1357,8 @@ class ChargeBalanceSource(_Source):
         The random generator, or a seed for a new one; None takes the
         process stream (`as_generator`).
     """
+
+    _STATE = ("_emitted_weight",)
 
     def __init__(
         self,
@@ -1383,6 +1460,8 @@ class ReemissionSource(_Source):
         The z extent of a 3-D plane [m].
     """
 
+    _STATE = ("_emitted_weight", "_elapsed")
+
     def __init__(
         self,
         position: float,
@@ -1466,8 +1545,14 @@ class ReemissionSource(_Source):
         return positions, velocities, xp.full(num, weight)
 
 
-def _polygon_segments(vertices: Array) -> list[tuple[Array, Array, Array]]:
-    """Return ``(start, end, outward_normal)`` for every edge of a 2-D polygon."""
+def _polygon_segments(
+    vertices: Array, *, ordered: bool = False
+) -> list[tuple[Array, Array, Array]]:
+    """Return ``(start, end, outward_normal)`` for every edge of a 2-D polygon.
+
+    The normals point out of the polygon, or, when it is ``ordered``, to the right of its
+    edges: out of a solid on their left, also for the clockwise loop of a hole.
+    """
     points = np.asarray(vertices, dtype=float)
     n = points.shape[0]
     # the shoelace sign gives the orientation, which fixes the outward side
@@ -1475,7 +1560,7 @@ def _polygon_segments(vertices: Array) -> list[tuple[Array, Array, Array]]:
         points[i, 0] * points[(i + 1) % n, 1] - points[(i + 1) % n, 0] * points[i, 1]
         for i in range(n)
     )
-    orientation = 1.0 if area2 > 0.0 else -1.0
+    orientation = 1.0 if ordered or area2 > 0.0 else -1.0
     segments = []
     for i in range(n):
         start = points[i]
@@ -1506,7 +1591,8 @@ def _object_surface_segments(obj: Any) -> list[tuple[Array, Array, Array]]:
         return _polygon_segments(ring[:-1])
     if hasattr(obj, "outlines"):
         # any other shape of simgeometry: its boundary loops, curves as polylines of
-        # chords at most a thousandth of the shape's size
+        # chords at most a thousandth of the shape's size, with the solid on their left;
+        # an open curve has no inside, and its normals point out of the closed polygon
         loops = obj.outlines()
         size = max(
             float(np.ptp(np.asarray(loop, dtype=float), axis=1).max()) for loop in loops
@@ -1514,9 +1600,22 @@ def _object_surface_segments(obj: Any) -> list[tuple[Array, Array, Array]]:
         return [
             segment
             for loop in obj.outlines(max_spacing=1.0e-3 * size)
-            for segment in _polygon_segments(np.asarray(loop, dtype=float).T)
+            for segment in _polygon_segments(
+                np.asarray(loop, dtype=float).T, ordered=getattr(obj, "closed", True)
+            )
         ]
     raise TypeError(f"Cannot sample the surface of {type(obj).__name__}")
+
+
+def _loops_include_inversion(obj: Any) -> bool:
+    """Whether the loops of ``obj`` bound its inverted region, not its plain geometry.
+
+    A plane section is contoured from the points it contains, so the loops of an inverted
+    one have the solid on their left already. The outlines of other shapes ignore it.
+    """
+    while isinstance(obj, TransformedShape):
+        obj = obj.source
+    return isinstance(obj, Section)
 
 
 def object_surface_segments(obj: Any) -> list[tuple[Array, Array, Array]]:
@@ -1524,8 +1623,9 @@ def object_surface_segments(obj: Any) -> list[tuple[Array, Array, Array]]:
 
     Supports polygons (``vertices``), apertures (two polygons), circles
     (``midpoint``/``radius``, approximated by 64 chords) and any other shape with
-    simgeometry's ``outlines()`` (its loops as polylines), such as an emitter tip. The normals of an inverted object point into its geometry, which is
-    where its outside is.
+    simgeometry's ``outlines()`` (its loops as polylines), such as an emitter tip or a
+    difference of shapes. The normals of a hole's wall point into the hole, and those of
+    an inverted object into its geometry, which is where its outside is.
 
     Parameters
     ----------
@@ -1538,7 +1638,7 @@ def object_surface_segments(obj: Any) -> list[tuple[Array, Array, Array]]:
         ``(start, end, outward_normal)`` of every segment.
     """
     segments = _object_surface_segments(obj)
-    if getattr(obj, "inverted", False):
+    if getattr(obj, "inverted", False) and not _loops_include_inversion(obj):
         segments = [(start, end, -normal) for start, end, normal in segments]
     return segments
 
@@ -1625,6 +1725,43 @@ def _tangent_frames(normals: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return first, np.cross(normals, first)
 
 
+def _above_axis(
+    starts: np.ndarray, ends: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return the parts of ``(x, r)`` segments above the axis, and the areas they sweep.
+
+    Every segment keeps its row. One that crosses ``r = 0`` is cut there; one on the axis
+    or below it, to round-off, sweeps no area.
+    """
+    starts, ends = starts.copy(), ends.copy()
+    length = float(np.hypot(*(ends - starts).T).sum())
+    r1, r2 = starts[:, 1], ends[:, 1]
+    # a radius of round-off is on the axis
+    tolerance = 1.0e-12 * max(np.abs(r1).max(), np.abs(r2).max(), length)
+    r1[np.abs(r1) < tolerance] = 0.0
+    r2[np.abs(r2) < tolerance] = 0.0
+    crossing = r1 * r2 < 0.0
+    cut = starts[crossing, 0] - r1[crossing] * (
+        ends[crossing, 0] - starts[crossing, 0]
+    ) / (r2[crossing] - r1[crossing])
+    from_below = r1[crossing] < 0.0
+    starts[crossing, 0] = np.where(from_below, cut, starts[crossing, 0])
+    ends[crossing, 0] = np.where(from_below, ends[crossing, 0], cut)
+    r1[crossing] = np.maximum(r1[crossing], 0.0)
+    r2[crossing] = np.maximum(r2[crossing], 0.0)
+    above = (r1 >= 0.0) & (r2 >= 0.0)
+    # a segment from r1 to r2 of length L sweeps the area pi (r1 + r2) L
+    areas = np.where(above, np.pi * (r1 + r2) * np.hypot(*(ends - starts).T), 0.0)
+    return starts, ends, areas
+
+
+def _reflect_at_axis(positions: np.ndarray, velocities: np.ndarray) -> None:
+    """Move markers ``(x, r)`` at ``r < 0`` to ``|r|`` in place, turning their ``v_r``."""
+    crossed = positions[1] < 0.0
+    positions[1, crossed] *= -1.0
+    velocities[1, crossed] *= -1.0
+
+
 @method(
     equations={
         "markers": r"N^n = \left\lfloor \frac{J\, L_\mathrm{segments}\,\Delta t}{e\, w} + r^{n-1} \right\rfloor",
@@ -1644,12 +1781,14 @@ class SurfaceSource(_CountedSource):
     outside the surface with a flux-weighted half-Maxwellian velocity along the outward
     normal and a Maxwellian tangential velocity, at ``temperature_ev`` (the species
     temperature when None). In cylindrical ``(x, r)`` coordinates (``cylindrical``) the
-    surface is one of revolution about the x axis. The surface of a 3-D object is
-    triangulated (`object_surface_triangles`) and its markers have two tangential
-    Maxwellian components; importance sampling is 2-D only.
+    surface is one of revolution about the x axis: only the part of the outline above
+    the axis emits, and a segment that crosses it (the end of a mirrored outline) is cut
+    there. The surface of a 3-D object is triangulated (`object_surface_triangles`) and
+    its markers have two tangential Maxwellian components; importance sampling is 2-D
+    only.
 
     ``select(midpoint, normal)`` filters the segments (or the triangles, by their
-    centroid). By default every segment emits
+    centroid), as whole segments also in ``(x, r)``. By default every segment emits
     except those on the boundary of ``domain_bounds`` (an object cut by a periodic or
     symmetry face continues on the other side, so that edge is not a real surface).
 
@@ -1683,6 +1822,8 @@ class SurfaceSource(_CountedSource):
         The samples of the marching cubes along the longest side of a 3-D object's box,
         and again of the selected part's box.
     """
+
+    _STATE = ("_mean_bias",)
 
     def _init_triangles(
         self,
@@ -1748,6 +1889,15 @@ class SurfaceSource(_CountedSource):
         self._total_extent = float(areas.sum())
         self._cumulative = np.cumsum(areas) / self._total_extent
 
+    def _set_emitting(
+        self, starts: np.ndarray, ends: np.ndarray, extents: np.ndarray
+    ) -> None:
+        """Set the emitting part of every segment, and its length or swept area."""
+        self._from, self._to, self._extents = starts, ends, extents
+        self._total_extent = float(extents.sum())
+        cumulative = np.cumsum(extents)
+        self._cumulative = cumulative / cumulative[-1]
+
     def __init__(
         self,
         obj: object,
@@ -1810,8 +1960,8 @@ class SurfaceSource(_CountedSource):
         lengths = np.hypot(*(self._ends - self._starts).T)
         self._lengths = lengths
         self._total_length = float(lengths.sum())
-        self._cumulative = np.cumsum(lengths) / self._total_length
-        self._total_extent = self._total_length
+        # the emitting parts, which `cylindrical` cuts at the axis (one row per segment)
+        self._set_emitting(self._starts, self._ends, lengths)
 
     def _draw_points(self, num: int) -> np.ndarray:
         """Uniform emission points: rows ``x, y`` (and ``z``), then the element index."""
@@ -1832,15 +1982,14 @@ class SurfaceSource(_CountedSource):
         segment = np.searchsorted(self._cumulative, rng.random(num), side="right")
         segment = np.minimum(segment, self._starts.shape[0] - 1)
         along = rng.random(num)[:, None]
-        starts = self._starts[segment]
-        ends = self._ends[segment]
+        starts = self._from[segment]
+        ends = self._to[segment]
         if self._cylindrical:
             # points uniform over the swept area: density along the segment ~ r
             r1, r2 = starts[:, 1:2], ends[:, 1:2]
             radius = np.sqrt(r1**2 + along * (r2**2 - r1**2))
-            dr = r2 - r1
-            flat = np.abs(dr) < 1e-15 * np.maximum(np.abs(r1) + np.abs(r2), 1e-300)
-            along = np.where(flat, along, (radius - r1) / np.where(flat, 1.0, dr))
+            # (radius - r1) / (r2 - r1), without the division by zero of r1 = r2
+            along = along * (r1 + r2) / np.maximum(r1 + radius, 1e-300)
         points = (
             starts + along * (ends - starts) + self._offset * self._normals[segment]
         )
@@ -1863,17 +2012,14 @@ class SurfaceSource(_CountedSource):
             if value:
                 raise ValueError("a 3-D surface cannot be one of revolution")
             return
+        if value:
+            starts, ends, areas = _above_axis(self._starts, self._ends)
+            if not np.any(areas):
+                raise ValueError("no emitting surface above the axis (r > 0)")
+            self._set_emitting(starts, ends, areas)
+        else:
+            self._set_emitting(self._starts, self._ends, self._lengths)
         self._cylindrical = bool(value)
-        # a segment from r1 to r2 of length L sweeps the area pi (r1 + r2) L; the
-        # segments below the axis (the mirror half of an outline) emit nothing
-        above = (self._starts[:, 1] >= 0.0) & (self._ends[:, 1] >= 0.0)
-        extent = (
-            np.pi * (self._starts[:, 1] + self._ends[:, 1]) * self._lengths * above
-            if value
-            else self._lengths
-        )
-        self._total_extent = float(extent.sum())
-        self._cumulative = np.cumsum(extent) / self._total_extent
 
     @property
     def total_length(self) -> float:
@@ -1901,7 +2047,11 @@ class SurfaceSource(_CountedSource):
 
     @property
     def segments(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Return the selected segments: starts ``(s, 2)``, ends and outward normals."""
+        """Return the selected segments: starts ``(s, 2)``, ends and outward normals.
+
+        They are the whole segments of the outline, also in cylindrical coordinates,
+        where only their part above the axis emits.
+        """
         if self._ndim == 3:
             raise ValueError("a 3-D surface has triangles, not segments")
         return self._starts, self._ends, self._normals
@@ -2009,8 +2159,10 @@ class SurfaceSource(_CountedSource):
             )
             factors = factors * normal_factors * tangent_factors
         tangents = np.column_stack([-normals[:, 1], normals[:, 0]])
-        velocities = v_normal[:, None] * normals + v_tangent[:, None] * tangents
-        return positions, velocities.T, factors
+        velocities = (v_normal[:, None] * normals + v_tangent[:, None] * tangents).T
+        if self._cylindrical:
+            _reflect_at_axis(positions, velocities)
+        return positions, velocities, factors
 
     def emit(self, dt: float, species: MarkerSpecies) -> tuple[Array, Array, Array]:
         """Return one step's markers (see `_Source.emit`)."""
@@ -2076,6 +2228,16 @@ class SurfaceConversionSource(SurfaceSource):
     #: The emission is not a fixed rate the ranks share (see the class doc).
     shares_flux = False
 
+    _STATE = (
+        "_points",
+        "_segments",
+        "_weights",
+        "_pending",
+        "absorbed",
+        "emitted",
+        "emitted_per_segment",
+    )
+
     def __init__(
         self,
         obj: object,
@@ -2124,6 +2286,8 @@ class SurfaceConversionSource(SurfaceSource):
     def nearest_surface(self, positions: Array) -> tuple[np.ndarray, np.ndarray]:
         """Return the nearest point ``(n, 2)`` on the selected segments, and its segment.
 
+        In cylindrical coordinates only the parts above the axis count.
+
         Parameters
         ----------
         positions : array, shape (2, n)
@@ -2135,13 +2299,14 @@ class SurfaceConversionSource(SurfaceSource):
             The nearest points ``(n, 2)`` and their segment indices.
         """
         points = np.asarray(xp.to_numpy(positions), dtype=float).T  # (n, 2)
-        starts, ends = self._starts, self._ends
+        starts, ends = self._from, self._to
         edge = ends - starts  # (s, 2)
         relative = points[:, None, :] - starts[None, :, :]  # (n, s, 2)
         length2 = np.maximum(np.sum(edge**2, axis=1), 1e-300)
         along = np.clip(np.sum(relative * edge[None], axis=2) / length2, 0.0, 1.0)
         nearest = starts[None] + along[..., None] * edge[None]  # (n, s, 2)
         distance = np.sum((points[:, None, :] - nearest) ** 2, axis=2)
+        distance[:, self._extents == 0.0] = np.inf  # on the axis or below it
         segment = np.argmin(distance, axis=1)
         return nearest[np.arange(points.shape[0]), segment], segment
 
@@ -2189,12 +2354,14 @@ class SurfaceConversionSource(SurfaceSource):
             impact_weights.size, size=num, p=impact_weights / impact_weights.sum()
         )
         normals = self._normals[segments[chosen]]
-        positions = points[chosen] + self._offset * normals
+        positions = (points[chosen] + self._offset * normals).T
         thermal_velocity = species.thermal_velocity_at(self._temperature_ev)
         v_normal = flux_speeds(rng, num, thermal_velocity)
         v_tangent = rng.normal(0.0, thermal_velocity, num)
         tangents = np.column_stack([-normals[:, 1], normals[:, 0]])
         velocities = (v_normal[:, None] * normals + v_tangent[:, None] * tangents).T
+        if self._cylindrical:
+            _reflect_at_axis(positions, velocities)
         if species.nvel > 2:
             extra = rng.normal(0.0, thermal_velocity, (species.nvel - 2, num))
             velocities = np.concatenate([velocities, extra], axis=0)
@@ -2202,7 +2369,7 @@ class SurfaceConversionSource(SurfaceSource):
         self.emitted_per_segment += weight * np.bincount(
             segments[chosen], minlength=self._starts.shape[0]
         )
-        return xp.asarray(positions.T), xp.asarray(velocities), xp.full(num, weight)
+        return xp.asarray(positions), xp.asarray(velocities), xp.full(num, weight)
 
 
 def _unit(vector: Sequence[float], name: str) -> np.ndarray:

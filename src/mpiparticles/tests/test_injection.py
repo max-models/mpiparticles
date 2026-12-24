@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+
 import cunumpy as xp
 import numpy as np
 import pytest
@@ -10,6 +12,10 @@ from scipy import constants
 from simgeometry.objects.aperture2d import Aperture2D
 from simgeometry.objects.circle import Circle
 from simgeometry.objects.polygon import Polygon
+from simgeometry.objects.polyline import Polyline
+from simgeometry.objects.rectangle import Rectangle
+from simgeometry.objects.sphere import Sphere
+from simgeometry.operations import Section, TransformedShape
 
 from mpiparticles import ParticleStore
 from mpiparticles.injection import (
@@ -456,6 +462,122 @@ def test_cylindrical_volume_rings_are_weighted_by_radius() -> None:
         sampled.emit(1.0, species.info)
 
 
+def _emit_rings(source, num: int = 200_000) -> tuple[np.ndarray, np.ndarray]:
+    """Return the radii and weights of one step of ``source`` in (x, r)."""
+    species = Species(ndim=2, nvel=3)
+    source.cylindrical = True
+    assert species.inject(source, 1.0) == num
+    return species.positions[1], species.weights
+
+
+def _assert_total_is_the_rate(r: np.ndarray, weights: np.ndarray) -> None:
+    """The total equals the rate (one particle per marker) within 4 standard errors."""
+    error = np.std(r) / np.mean(r) / np.sqrt(r.size)
+    assert abs(np.sum(weights) / r.size - 1.0) < 4.0 * error
+
+
+@pytest.mark.parametrize("axis", [1, -1])
+@pytest.mark.parametrize(
+    ("lower", "points", "values"),
+    [
+        (0.0, [0.0, 1.0], [1.0, 0.0]),
+        (0.0, [0.0, 1.0], [0.0, 1.0]),
+        (0.0, [0.0, 0.5], [1.0, 1.0]),
+        (0.0, [0.0, 1.0], [1.0, 1.0]),
+        (0.5, [0.5, 1.0], [1.0, 0.0]),
+        (0.5, [0.0, 2.0], [2.0, 0.0]),
+    ],
+    ids=["falling", "rising", "half", "flat", "annulus", "wider-than-the-box"],
+)
+def test_a_radial_profile_keeps_the_rate_and_the_shape(
+    axis, lower, points, values
+) -> None:
+    box = BoundingBox(lower_bound=(0.0, lower), upper_bound=(1.0, 1.0))
+    source = ProfiledVolumeSource(box, 2.0e5, points, values, axis=axis, rng=3)
+    r, weights = _emit_rings(source)
+    _assert_total_is_the_rate(r, weights)
+    # the rate per volume follows the profile: its integral over r dr in each bin
+    edges = np.linspace(lower, 1.0, 11)
+    fine = np.linspace(lower, 1.0, 10_001)
+    density = np.interp(fine, points, values, right=0.0) * fine
+    cells = 0.5 * (density[1:] + density[:-1]) * np.diff(fine)
+    expected = np.histogram(0.5 * (fine[1:] + fine[:-1]), edges, weights=cells)[0]
+    created = np.histogram(r, edges, weights=weights)[0]
+    np.testing.assert_allclose(
+        created / np.sum(created), expected / np.sum(expected), atol=0.004
+    )
+
+
+def test_a_peak_between_two_nodes_of_the_table_is_kept() -> None:
+    # the nodes of the uniform table are at 1.2207e-3 and 1.4648e-3
+    box = BoundingBox(lower_bound=(0.0, 0.0), upper_bound=(1.0, 1.0))
+    points, values = [0.0, 1.3e-3, 1.35e-3, 1.4e-3, 1.0], [0.0, 0.0, 1.0, 0.0, 0.0]
+    source = ProfiledVolumeSource(box, 2.0e5, points, values, axis=1, rng=3)
+    r, weights = _emit_rings(source)
+    assert r.min() >= 1.3e-3 and r.max() <= 1.4e-3
+    _assert_total_is_the_rate(r, weights)
+
+
+def test_the_mean_radius_is_that_of_the_table() -> None:
+    # the ramp fills one interval of the table, which is drawn uniformly: the mean is
+    # 5e-5, not the 3.3e-5 of the exact ramp
+    box = BoundingBox(lower_bound=(0.0, 0.0), upper_bound=(1.0, 1.0))
+    points, values = [0.0, 1.0e-4, 1.0], [1.0, 0.0, 0.0]
+    source = ProfiledVolumeSource(box, 2.0e5, points, values, axis=1, rng=3)
+    r, weights = _emit_rings(source)
+    assert np.mean(r) == pytest.approx(5.0e-5, rel=0.01)
+    _assert_total_is_the_rate(r, weights)
+
+
+def _cosine_source(**kwargs) -> ProfiledVolumeSource:
+    box = BoundingBox(lower_bound=(0.2, 0.0), upper_bound=(0.6, 1.0))
+    points, values = cosine_profile(0.2, 0.6)
+    return ProfiledVolumeSource(
+        box, rate=kwargs.pop("rate", 4.0e5), points=points, values=values, **kwargs
+    )
+
+
+def test_a_profile_along_x_weights_the_rings_by_radius() -> None:
+    source = _cosine_source(rng=1, rate=2.0e5)
+    r, weights = _emit_rings(source)
+    np.testing.assert_allclose(weights, 2.0 * r)
+
+
+def test_a_disc_in_the_meridional_plane_keeps_the_rate() -> None:
+    box = BoundingBox(lower_bound=(0.0, 0.5), upper_bound=(1.0, 1.5))
+    r, weights = _emit_rings(UniformVolumeSource(box, 2.0e5, rng=4, shape="disc"))
+    np.testing.assert_allclose(weights, r)
+    _assert_total_is_the_rate(r, weights)
+
+
+def test_radial_profiles_pair_and_refuse_importance_sampling() -> None:
+    box = BoundingBox(lower_bound=(0.0, 0.0), upper_bound=(1.0, 1.0))
+    profile = {"points": [0.0, 1.0], "values": [1.0, 0.0], "axis": 1}
+    made = [
+        _emit_rings(
+            ProfiledVolumeSource(box, 1000.0, rng=seed, pair_rng=9, **profile), 1000
+        )
+        for seed in (1, 2)
+    ]
+    assert np.array_equal(made[0], made[1])
+    sampled = ProfiledVolumeSource(box, 10.0, sampling=ImportanceSampling(), **profile)
+    sampled.cylindrical = True
+    with pytest.raises(NotImplementedError):
+        sampled.emit(1.0, Species(ndim=2, nvel=3).info)
+
+
+@pytest.mark.parametrize(
+    ("lower", "upper"), [(-1.0, 0.5), (-0.01, 0.01), (-0.02, 0.02), (-1.5, 1.5)]
+)
+def test_a_radial_profile_around_the_axis_keeps_unit_weights(lower, upper) -> None:
+    # as for a uniform source: there is no mean radius to weight by; the mean of a
+    # symmetric profile is zero only to round-off
+    box = BoundingBox(lower_bound=(0.0, lower), upper_bound=(1.0, upper))
+    points, values = cosine_profile(lower, upper)
+    source = ProfiledVolumeSource(box, 100.0, points, values, axis=1)
+    assert np.array_equal(_emit_rings(source, 100)[1], np.ones(100))
+
+
 def test_volume_source_with_sampling_preserves_the_rate() -> None:
     species = Species(ndim=2, nvel=2)
     box = BoundingBox(lower_bound=(0.0, 0.0), upper_bound=(1.0, 1.0))
@@ -468,14 +590,6 @@ def test_volume_source_with_sampling_preserves_the_rate() -> None:
     assert np.sum(w) == pytest.approx(1.0e5, rel=0.02)
     assert np.count_nonzero(positions[1] < 0.1) > 2 * np.count_nonzero(
         positions[1] > 0.9
-    )
-
-
-def _cosine_source(**kwargs) -> ProfiledVolumeSource:
-    box = BoundingBox(lower_bound=(0.2, 0.0), upper_bound=(0.6, 1.0))
-    points, values = cosine_profile(0.2, 0.6)
-    return ProfiledVolumeSource(
-        box, rate=kwargs.pop("rate", 4.0e5), points=points, values=values, **kwargs
     )
 
 
@@ -553,12 +667,23 @@ def test_a_volume_source_is_cold_at_zero_and_refuses_no_temperature() -> None:
         ([1.0, 0.0], [1.0, 1.0]),
         ([0.0, 1.0], [0.0, 0.0]),
         ([0.0], [1.0]),
+        ([0.0, 1.0], [1.0, np.nan]),
+        ([0.0, np.inf], [1.0, 1.0]),
+        ([0.0, 1.0], [1.0, np.inf]),
     ],
 )
 def test_invalid_profiles_are_rejected(points, values) -> None:
     box = BoundingBox(lower_bound=(0.0, 0.0), upper_bound=(1.0, 1.0))
     with pytest.raises(ValueError):
         ProfiledVolumeSource(box, 1.0, points=points, values=values)
+
+
+@pytest.mark.parametrize("axis", [0, 1])
+@pytest.mark.parametrize("points", [[0.0, 0.2], [0.0, 0.5], [1.0, 2.0], [2.0, 3.0]])
+def test_a_profile_outside_the_box_is_rejected(axis, points) -> None:
+    box = BoundingBox(lower_bound=(0.5, 0.5), upper_bound=(1.0, 1.0))
+    with pytest.raises(ValueError, match="no weight inside the box"):
+        ProfiledVolumeSource(box, 1.0, points, [1.0, 1.0], axis=axis)
 
 
 # Wall-driven sources
@@ -753,6 +878,129 @@ def test_segments_have_outward_normals_for_either_orientation() -> None:
         object_surface_segments(object())
 
 
+def _ring():
+    return Circle((0.0, 0.0), 1.0) - Circle((0.0, 0.0), 0.4)
+
+
+def _plate(*cut):
+    """Return a square of side 2 without the rectangle ``cut`` (midpoint, sides)."""
+    return Rectangle((0.0, 0.0), (2.0, 2.0)) - Rectangle(*cut)
+
+
+def _section(shape):
+    return Section(shape, z=0.0)
+
+
+def _sphere(radius: float, **options):
+    return Sphere((0.0, 0.0, 0.0), radius, **options)
+
+
+def _mirrored(shape):
+    return TransformedShape(shape, np.diag([-1.0, 1.0]), np.array([3.0, 0.0]))
+
+
+def _assert_normals_leave(shape, step: float) -> None:
+    """Assert that every normal of ``shape`` points from the solid to the outside."""
+    starts, ends, normals = map(
+        np.array, zip(*object_surface_segments(shape), strict=True)
+    )
+    middle = 0.5 * (starts + ends)
+    assert np.all(shape.contains_points((middle - step * normals).T))
+    assert not np.any(shape.contains_points((middle + step * normals).T))
+
+
+def test_the_wall_of_a_hole_emits_into_the_hole() -> None:
+    pytest.importorskip("shapely")
+    ring = _ring()
+    starts, ends, normals = map(
+        np.array, zip(*object_surface_segments(ring), strict=True)
+    )
+    middle = 0.5 * (starts + ends)
+    radius = np.hypot(*middle.T)
+    outwards = np.sum(normals * middle, axis=1) / radius
+    inner = radius < 0.7
+    assert inner.any() and not inner.all()
+    np.testing.assert_allclose(outwards, np.where(inner, -1.0, 1.0), rtol=0, atol=1e-9)
+
+    source = SurfaceSource(ring, 1.0, rng=1, offset=1e-4)
+    positions, velocities = source.sample(20_000, 1.0)
+    assert not np.any(ring.contains_points(positions))
+    radius = np.hypot(*positions)
+    # as many from the wall of the hole as its share of the perimeter
+    share = 0.4 / 1.4
+    error = np.sqrt(share * (1.0 - share) / radius.size)
+    assert abs(np.mean(radius < 0.7) - share) < 4.0 * error
+    # they fly away from the wall
+    radial = np.sum(positions * velocities, axis=0) / radius
+    assert np.mean(radial[radius < 0.7]) < 0.0 < np.mean(radial[radius > 0.7])
+
+
+def test_products_leave_the_wall_of_a_hole_into_the_hole() -> None:
+    pytest.importorskip("shapely")
+    source = SurfaceConversionSource(_ring(), "ions", 1.0, offset=1e-2, rng=1)
+    source.add_impacts(np.array([[0.41], [0.0]]), np.array([200.0]))
+    species = Species(ndim=2, nvel=3)
+    assert species.inject(source, 1.0) == 200
+    np.testing.assert_allclose(species.positions[0], 0.39, atol=1e-4)
+    assert np.all(species.velocities[0] < 0.0)
+
+
+@pytest.mark.parametrize(
+    ("shape", "loops"),
+    [
+        (lambda: _plate((0.0, 0.0), (1.0, 1.0)), 2),
+        (lambda: _plate((1.0, 0.0), (1.0, 0.5)), 1),
+        (lambda: _plate((0.0, 0.0), (0.5, 3.0)), 2),
+        (lambda: _mirrored(_plate((0.2, 0.1), (1.0, 1.0))), 2),
+    ],
+    ids=["square hole", "notch", "two pieces", "mirrored hole"],
+)
+def test_the_normals_of_a_cut_plate_leave_the_solid(shape, loops: int) -> None:
+    pytest.importorskip("shapely")
+    plate = shape()
+    assert len(plate.outlines()) == loops
+    _assert_normals_leave(plate, step=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("shape", "loops"),
+    [
+        (lambda: _section(_sphere(1.0) - _sphere(0.4)), 2),
+        (lambda: _section(_sphere(1.0, inverted=True)), 1),
+        (lambda: _section(_sphere(1.0, inverted=True) | _sphere(0.4)), 2),
+        (lambda: _section(_sphere(1.0) & _sphere(0.4, inverted=True)), 2),
+        (lambda: _mirrored(_section(_sphere(1.0, inverted=True) | _sphere(0.4))), 2),
+        (lambda: _mirrored(Circle((0.0, 0.0), 1.0, inverted=True)), 1),
+    ],
+    ids=["shell", "outside", "complement", "bounded", "mirrored", "circle"],
+)
+def test_the_normals_of_a_section_leave_the_solid(shape, loops: int) -> None:
+    section = shape()
+    assert len(section.outlines()) == loops
+    _assert_normals_leave(section, step=1e-3)
+
+
+def test_an_inverted_shell_has_the_opposite_normals() -> None:
+    shell = _section(_sphere(1.0) - _sphere(0.4))
+    complement = _section(_sphere(1.0, inverted=True) | _sphere(0.4))
+    for shape, sign in ((shell, 1.0), (complement, -1.0)):
+        starts, ends, normals = map(
+            np.array, zip(*object_surface_segments(shape), strict=True)
+        )
+        middle = 0.5 * (starts + ends)
+        radius = np.hypot(*middle.T)
+        outwards = np.sum(normals * middle, axis=1) / radius
+        assert np.all(sign * outwards[radius > 0.7] > 0.9)
+        assert np.all(sign * outwards[radius < 0.7] < -0.9)
+
+
+@pytest.mark.parametrize("step", [1, -1], ids=["forwards", "backwards"])
+def test_an_open_curve_has_the_normals_of_its_closed_polygon(step: int) -> None:
+    curve = Polyline([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)][::step])
+    for start, end, normal in object_surface_segments(curve):
+        assert np.dot(normal, 0.5 * (start + end) - [2 / 3, 1 / 3]) > 0.0
+
+
 def test_aperture_surface_excludes_domain_boundary_edges() -> None:
     everything = SurfaceSource(_plasma_grid(), current_density=1.0)
     source = SurfaceSource(_plasma_grid(), current_density=1.0, domain_bounds=DOMAIN)
@@ -839,6 +1087,192 @@ def test_cylindrical_surface_emits_rings_with_an_azimuthal_velocity() -> None:
     sampled.cylindrical = True
     with pytest.raises(NotImplementedError):
         sampled.sample_weighted(4, 1.0)
+
+
+# a cylinder of radius R and length L, and a cone of the same size, drawn mirrored
+R, L = 0.5, 2.0
+CYLINDER = [(0.0, -R), (L, -R), (L, R), (0.0, R)]
+CONE = [(0.0, -R), (L, 0.0), (0.0, R)]
+CYLINDER_AREA = 2 * np.pi * R * L + 2 * np.pi * R**2
+CONE_AREA = np.pi * R * np.hypot(R, L) + np.pi * R**2
+
+
+def _revolved(vertices, **options) -> SurfaceSource:
+    source = SurfaceSource(Polygon(vertices=vertices), 1.0, **options)
+    source.cylindrical = True
+    return source
+
+
+@pytest.mark.parametrize("step", [1, -1], ids=["forwards", "backwards"])
+@pytest.mark.parametrize(
+    ("mirrored", "half", "area", "ends"),
+    [
+        (CYLINDER, [(0, 0), (L, 0), (L, R), (0, R)], CYLINDER_AREA, 2),
+        (CONE, [(0, 0), (L, 0), (0, R)], CONE_AREA, 1),
+    ],
+    ids=["cylinder", "cone"],
+)
+def test_the_ends_of_a_mirrored_polygon_emit(mirrored, half, area, ends, step) -> None:
+    source = _revolved(mirrored[::step], offset=0.0, rng=3)
+    assert source.total_area == pytest.approx(area, rel=1e-12)
+    assert source.rate == pytest.approx(area / constants.e, rel=1e-12)
+    assert _revolved(half[::step]).total_area == pytest.approx(area, rel=1e-12)
+    num = 40_000
+    (x, r), velocities = source.sample(num, 1.0)
+    assert np.all((r >= 0.0) & (r <= R))
+    # the side of the cone reaches x = 0 in one point only
+    on_end = (x == 0.0) | ((x == L) & (ends == 2))
+    share = ends * np.pi * R**2 / area
+    assert abs(on_end.mean() - share) < 4.0 * np.sqrt(share * (1.0 - share) / num)
+    # uniform over the disc: r^2 is uniform between 0 and R^2
+    r2 = r[on_end] ** 2
+    error = R**2 / np.sqrt(12.0 * r2.size)
+    assert abs(r2.mean() - 0.5 * R**2) < 4.0 * error
+    assert np.all(velocities[0, x == 0.0] < 0.0)
+
+
+def test_cylindrical_can_be_turned_off_again() -> None:
+    source = SurfaceSource(Polygon(vertices=CYLINDER), 1.0, offset=0.0, rng=1)
+    length = source.total_length
+    source.cylindrical = True
+    assert source.total_length == length == pytest.approx(2 * L + 4 * R)
+    # the segments stay whole
+    starts, ends, _ = source.segments
+    assert np.hypot(*(ends - starts).T).sum() == pytest.approx(length)
+    source.cylindrical = False
+    assert source.rate == pytest.approx(length / constants.e)
+    (_, y), _ = source.sample(4000, 1.0)
+    assert abs((y < 0.0).mean() - 0.5) < 4.0 * 0.5 / np.sqrt(4000)
+
+
+def test_an_edge_is_cut_where_it_crosses_the_axis() -> None:
+    # the end x = 0 from r = -R/2 to R, and the lower side from (0, -R/2) to (L, 0)
+    source = _revolved([(0.0, -R / 2), (L, 0.0), (L, R), (0.0, R)], offset=0.0, rng=2)
+    assert source.total_area == pytest.approx(CYLINDER_AREA, rel=1e-12)
+
+
+@pytest.mark.parametrize("step", [1, -1], ids=["upwards", "downwards"])
+def test_a_slanted_edge_is_cut_at_the_axis(step: int) -> None:
+    # the edge from (0, -R/2) to (0.3, R) crosses the axis at x = 0.1
+    triangle = Polygon(vertices=[(0.0, -R / 2), (0.3, R), (0.0, R)][::step])
+    options = {"select": lambda m, n: n[0] > 0.0, "offset": 0.0, "rng": 2}
+    source = SurfaceSource(triangle, 1.0, **options)
+    source.cylindrical = True
+    assert source.total_area == pytest.approx(np.pi * R * np.hypot(0.2, R), rel=1e-12)
+    (x, r), _ = source.sample(4000, 1.0)
+    np.testing.assert_allclose(x, 0.1 + 0.2 * r / R, atol=1e-14)
+    assert r.min() < 0.05 * R and r.max() > 0.95 * R
+    # the nearest point of the whole edge would be below the axis
+    products = SurfaceConversionSource(triangle, "ions", 1.0, **options)
+    products.cylindrical = True
+    points, _ = products.nearest_surface(np.array([[0.0], [0.0]]))
+    np.testing.assert_allclose(points, [[0.1, 0.0]], atol=1e-15)
+
+
+def test_an_inverted_mirrored_polygon_emits_inwards() -> None:
+    hollow = Polygon(vertices=CYLINDER, inverted=True)
+    source = SurfaceSource(hollow, 1.0, offset=0.0, rng=2)
+    source.cylindrical = True
+    assert source.total_area == pytest.approx(CYLINDER_AREA, rel=1e-12)
+    (x, _), velocities = source.sample(4000, 1.0)
+    assert np.all(velocities[0, x == 0.0] > 0.0)
+
+
+@pytest.mark.parametrize("top", [0.0, 1e-17, -1e-17, -0.1])
+def test_a_surface_without_a_part_above_the_axis_is_refused(top: float) -> None:
+    below = Polygon(vertices=[(0.0, -R), (L, -R), (L, top), (0.0, top)])
+    source = SurfaceSource(below, 1.0, rng=1)
+    rate = source.rate
+    with pytest.raises(ValueError, match="above the axis"):
+        source.cylindrical = True
+    # as it was before
+    assert not source.cylindrical and source.rate == rate
+    expected, _ = SurfaceSource(below, 1.0, rng=1).sample(100, 1.0)
+    np.testing.assert_array_equal(source.sample(100, 1.0)[0], expected)
+
+
+@pytest.mark.parametrize("tilt", [0.0, 1e-16, 1e-14, 1e-10])
+def test_a_nearly_flat_edge_emits_evenly_along_itself(tilt: float) -> None:
+    source = _revolved(
+        [(0.0, 0.0), (L, 0.0), (L, R + tilt), (0.0, R)],
+        select=lambda m, n: n[1] > 0.5,
+        offset=0.0,
+        rng=5,
+    )
+    (x, _), _ = source.sample(20_000, 1.0)
+    assert x.min() >= 0.0 and x.max() <= L
+    assert abs(x.mean() - L / 2) < 4.0 * L / np.sqrt(12.0 * x.size)
+    # not a few steps, which a quotient of two rounded differences would give
+    assert np.unique(x).size > 0.99 * x.size
+
+
+def test_an_edge_at_a_radius_of_round_off_is_on_the_axis() -> None:
+    # the only edge selected gives no radius to compare with, but it has a length
+    below = Polygon(vertices=[(0.0, -R), (L, -R), (L, 1e-17), (0.0, 1e-17)])
+    source = SurfaceSource(below, 1.0, select=lambda m, n: n[1] > 0.5)
+    with pytest.raises(ValueError, match="above the axis"):
+        source.cylindrical = True
+
+
+def test_a_marker_can_start_on_the_axis() -> None:
+    class Zeros:
+        random = staticmethod(np.zeros)
+
+    source = _revolved([(L, 0.0), (L, R), (0.0, R), (0.0, 0.0)], offset=0.0)
+    source._rng = Zeros()
+    np.testing.assert_array_equal(source._draw_points(2)[:2], [[L, L], [0.0, 0.0]])
+
+
+@pytest.mark.parametrize("conversion", [False, True])
+def test_a_marker_put_across_the_axis_is_reflected(conversion: bool) -> None:
+    # the wall of a thin hole faces the axis; `offset` is larger than its radius, so
+    # the marker lands in the hole on the other side
+    tube = Polygon(vertices=[(0.0, 0.01), (L, 0.01), (L, R), (0.0, R)])
+    options = {"select": lambda m, n: n[1] < -0.5, "offset": 0.015, "rng": 1}
+    species = Species(ndim=2, nvel=3)
+    if conversion:
+        source = SurfaceConversionSource(tube, "ions", 1.0, **options)
+        source.cylindrical = True
+        source.add_impacts(np.array([[1.0], [0.011]]), np.array([500.0]))
+    else:
+        source = SurfaceSource(
+            tube, 500.5 * constants.e / (0.02 * np.pi * L), **options
+        )
+        source.cylindrical = True
+    assert species.inject(source, 1.0) == 500
+    np.testing.assert_allclose(species.positions[1], 0.005)
+    # past the axis they fly outwards
+    assert np.all(species.velocities[1] > 0.0)
+
+
+def test_products_leave_the_end_of_a_mirrored_polygon() -> None:
+    source = SurfaceConversionSource(
+        Polygon(vertices=CYLINDER), "ions", 1.0, offset=0.0, rng=1
+    )
+    source.cylindrical = True
+    # just inside the end x = L, near the axis and farther out
+    impacts = np.array([[L - 1e-3, L - 1e-3], [1e-5, 0.3]])
+    points, segment = source.nearest_surface(impacts)
+    np.testing.assert_allclose(points, [[L, 1e-5], [L, 0.3]], atol=1e-15)
+    np.testing.assert_allclose(source.segments[2][segment], [[1.0, 0.0]] * 2)
+    source.add_impacts(impacts, np.array([100.0, 100.0]))
+    species = Species(ndim=2, nvel=3)
+    assert species.inject(source, 1.0) == 200
+    assert np.all(species.velocities[0] > 0.0)
+    assert source.emitted_per_segment.shape == (4,)
+    assert source.emitted_per_segment[segment[0]] == 200.0
+
+
+def test_no_product_leaves_from_the_axis_or_below_it() -> None:
+    drawn_from_axis = [(0.0, 0.0), (L, 0.0), (L, R), (0.0, R)]
+    # the lower side is nearer to the axis than the upper one
+    lopsided = [(0.0, -0.1), (L, -0.1), (L, R), (0.0, R)]
+    for vertices in (drawn_from_axis, lopsided):
+        source = SurfaceConversionSource(Polygon(vertices=vertices), "ions", 1.0)
+        source.cylindrical = True
+        points, segment = source.nearest_surface(np.array([[1.0], [0.01]]))
+        assert points[0, 1] == pytest.approx(R)
+        np.testing.assert_allclose(source.segments[2][segment[0]], [0.0, 1.0])
 
 
 def test_an_emitter_tip_emits_from_its_apex_cap_above_the_axis() -> None:
@@ -1146,3 +1580,132 @@ def test_directed_constructor_checks(args, kwargs) -> None:
     options = {"rate": 1.0, "temperature_ev": 1.0, **kwargs}
     with pytest.raises(ValueError):
         DirectedSource(*args, **options)
+
+
+def _sources() -> dict:
+    """One source of every class, by name: a function of its seed."""
+    box = BoundingBox([0.0, 0.0], [1.0, 2.0])
+    x = np.linspace(0.0, 1.0, 5)
+    bias = PositionBias(points=[0.2, 0.8], values=[0.2, 1.0], axis=1)
+    sampling = ImportanceSampling(position_bias=bias)
+    absorbed = {"weight": 40.5}
+    surface = {"obj": _plasma_grid(), "domain_bounds": DOMAIN, "offset": 0.0}
+
+    def converting(seed):
+        source = SurfaceConversionSource(
+            surface["obj"], "ions", 0.5, domain_bounds=DOMAIN, offset=0.0, rng=seed
+        )
+        source.add_impacts(np.array([[0.0081] * 5, [0.001] * 5]), np.full(5, 2.3))
+        return source
+
+    current = 3.3 * constants.e
+    return {
+        "flux 1d": (1, lambda s: PlanarFluxInjector1D(0.0, current, rng=s)),
+        "flux 2d": (
+            2,
+            lambda s: PlanarFluxInjector2D(0.0, 0.0, 1.0, current, rng=s),
+        ),
+        "flux 2d, sampled": (
+            2,
+            lambda s: PlanarFluxInjector2D(
+                0.0, 0.0, 1.0, current, sampling=sampling, rng=s
+            ),
+        ),
+        "flux 3d": (
+            3,
+            lambda s: PlanarFluxInjector3D(0.0, 0.0, 1.0, 0.0, 1.0, current, rng=s),
+        ),
+        "volume": (2, lambda s: UniformVolumeSource(box, 3.3, rng=s)),
+        "volume, paired": (
+            2,
+            lambda s: UniformVolumeSource(box, 3.3, rng=s, pair_rng=s + 1),
+        ),
+        "volume, sampled": (
+            2,
+            lambda s: UniformVolumeSource(box, 3.3, sampling=sampling, rng=s),
+        ),
+        "profiled": (
+            2,
+            lambda s: ProfiledVolumeSource(box, 3.3, x, 1.0 + x, rng=s, pair_rng=s + 1),
+        ),
+        "charge balance": (
+            2,
+            lambda s: ChargeBalanceSource(
+                0.5, (0.0, 1.0), lambda: -absorbed["weight"] * constants.e, rng=s
+            ),
+        ),
+        "reemission": (
+            2,
+            lambda s: ReemissionSource(
+                0.5, lambda: absorbed["weight"], current, y_range=(0.0, 1.0), rng=s
+            ),
+        ),
+        "surface": (
+            2,
+            lambda s: SurfaceSource(
+                current_density=4000.0 * constants.e, rng=s, **surface
+            ),
+        ),
+        "conversion": (2, converting),
+        "directed": (
+            3,
+            lambda s: DirectedSource(
+                (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), rate=3.3, temperature_ev=1.0, rng=s
+            ),
+        ),
+    }
+
+
+def _values(value):
+    """The numbers of an attribute, to compare (None for another object)."""
+    if isinstance(value, (list, tuple)):
+        return [_values(entry) for entry in value]
+    if hasattr(value, "dtype"):
+        return _host(value).tolist()
+    return value if isinstance(value, (int, float, str)) else None
+
+
+@pytest.mark.parametrize("name", list(_sources()))
+def test_a_source_goes_on_from_its_state(name) -> None:
+    """A new source with the state emits what the first one would have emitted."""
+    ndim, build = _sources()[name]
+    species = MarkerSpecies(
+        charge=-constants.e,
+        mass=ELECTRON_MASS,
+        weight=1.0,
+        thermal_velocity=1.0e5,
+        ndim=ndim,
+        nvel=3,
+    )
+    source = build(4)
+    before = {k: _values(v) for k, v in vars(source).items()}
+    emitted = sum(source.emit(1.0, species)[2].size for _ in range(3))
+    assert emitted > 0
+    generators = [vars(source)[k] for k in vars(source) if k.endswith("_rng")]
+    assert {id(g) for g in generators} == {id(g) for g in source.generators}
+    # whatever emitting changed is in the state or a generator
+    for key, value in before.items():
+        if key in source.state() or key.endswith("_rng"):
+            continue
+        assert value == _values(vars(source)[key]), f"{key} is not in the state"
+    state = source.state()
+    other = build(9)
+    other.set_state(state)
+    for mine, theirs in zip(
+        other.generators, copy.deepcopy(source.generators), strict=True
+    ):
+        mine.bit_generator.state = theirs.bit_generator.state
+    for _ in range(3):
+        for a, b in zip(
+            source.emit(1.0, species), other.emit(1.0, species), strict=True
+        ):
+            assert np.array_equal(_host(a), _host(b))
+    states = [{k: _values(v) for k, v in s.state().items()} for s in (source, other)]
+    assert states[0] == states[1]
+
+
+def test_a_state_of_another_source_is_refused() -> None:
+    box = BoundingBox([0.0], [1.0])
+    volume = UniformVolumeSource(box, 1.0, rng=1)
+    with pytest.raises(ValueError, match="does not fit a UniformVolumeSource"):
+        volume.set_state(PlanarFluxInjector1D(0.0, 1.0, rng=1).state())

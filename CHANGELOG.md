@@ -8,6 +8,9 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - `UniformVolumeSource` takes `pair_rng`, as `ProfiledVolumeSource` does: electron and ion sources with
   position generators seeded alike create their markers at the same points.
+- The sources have `state()`, `set_state(state)` and `generators`: the counters and remainders
+  emitting changes, and the random generators a source draws from, so that a saved run goes on
+  with the same markers.
 - `UniformVolumeSource` and `ProfiledVolumeSource` take `temperature_ev`, the temperature of the
   created particles; without it they have the species' own, as before.
 - `ReemissionSource` emits from a plane in 3-D (`y_range` and `z_range`).
@@ -108,6 +111,20 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   2 ms against 4.4 ms for the radix argsort.
 
 ### Fixed
+- `ProfiledVolumeSource` in cylindrical `(x, r)` coordinates with a profile along r creates its
+  `rate`. The rings were weighted by the mean radius of a uniform draw, so a profile `1 - r` on
+  `[0, 1]` created 2/3 of the rate and a profile `r` 4/3 of it; the shape was right.
+- `ProfiledVolumeSource` keeps a peak of its profile that is narrower than its table: the points of
+  the profile are nodes of the table.
+- `ProfiledVolumeSource` refuses a profile with a NaN or an infinite entry (`ValueError`).
+- `SurfaceSource` and `SurfaceConversionSource` emit out of the wall of a hole (a plate minus a disc), and
+  `object_surface_segments` gives its normals into the hole. They pointed into the solid, so the markers
+  started there and flew into it. The same holds for the plane section of a shape with inverted operands.
+- `SurfaceSource` in cylindrical `(x, r)` coordinates emits from the part above the axis of a segment that
+  crosses `r = 0`, such as the ends of a cylinder drawn as a mirrored polygon. They emitted nothing and were
+  missing from `total_area` and `rate`. `SurfaceConversionSource` leaves out the outline on and below the
+  axis, and a marker that `offset` puts across the axis is reflected there. An outline with nothing above
+  the axis is a `ValueError`.
 - The guiding-centre CUDA kernels compile on a GPU: `guiding_centre.cuh` included `math.h`, which
   NVRTC does not have.
 - Migrating a single float32 marker between ranks on a GPU no longer fails with
