@@ -22,7 +22,9 @@ The background is a homogeneous Maxwellian with a drift and a thermal speed ``sq
 each velocity component. The logarithm is stored because the tails of ``f`` underflow in
 float32, and ``dw`` comes from ``expm1`` of the difference of two logarithms, so a small
 perturbation loses no digits. The round-off of ``dw / w`` is that of ``ln f`` itself: about
-1e-14 in float64 and 1e-5 in float32, so a perturbation below 1e-4 needs float64 markers.
+1e-14 in float64 and 1e-5 in float32, so a perturbation below 1e-4 needs float64 markers. In
+float32 it grows with the drift over the thermal speed, as the velocity itself is rounded
+(2e-5 for 1 eV electrons at 5e7 m/s).
 
 Keep the logarithm in an extra column of the store, which follows the markers through
 sorting, compaction and migration:
@@ -35,7 +37,7 @@ sorting, compaction and migration:
 >>> log_f = maxwellian_log_f(velocities, **background)
 >>> store.add(np.zeros((1, 3)), velocities, 1.0, extra={"log_f": log_f})
 >>> store.velocities[0, 1] = 1.0  # a kick moves the marker to where f0 is smaller
->>> n = store.length
+>>> n = store.length  # compact() first, or zero the weights of dead markers
 >>> dw = delta_weights(
 ...     store.weights[:n], store.velocities[:, :n], store.extra("log_f")[:n], **background
 ... )
@@ -165,7 +167,7 @@ def loading_log_f(
     NotImplementedError
         If the loading's velocity distribution is not a Maxwellian.
     """
-    # plasma-params 0.2.0 has no other distribution than the Maxwellian, and no name for it
+    # the plasma-params on PyPI (0.2.0) has the Maxwellian only, and no such attribute
     distribution = getattr(loading, "distribution", None)
     if distribution is not None and distribution.kind != "maxwellian":
         raise NotImplementedError(

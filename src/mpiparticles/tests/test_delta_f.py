@@ -212,9 +212,25 @@ def test_the_host_kernel_agrees_with_the_numpy_version(dtype):
     peak = np.log(2.0) - np.log(np.prod(speeds)) - 1.5 * np.log(2 * np.pi)
     numpy_kernel(*args, np.array(drift), 1 / np.array(speeds), peak, expected)
     assert got.dtype == dtype
-    tolerance = 1e-14 if dtype == np.float64 else 1e-6
+    # in these tails |dw| reaches many times w: relative to the larger of the two
     scale = np.maximum(np.abs(expected), args[0])
-    assert np.max(np.abs(got - expected) / scale) < 10 * tolerance
+    tolerance = 1e-14 if dtype == np.float64 else 2e-7
+    assert np.max(np.abs(got - expected) / scale) < tolerance
+
+
+@pytest.mark.parametrize("nvel", [1, 3])
+def test_the_host_kernel_agrees_with_the_numpy_version_on_a_load(nvel):
+    electrons = species(perturbations=(DensityPerturbation(0.1),))
+    markers = load(electrons, nvel)
+    f0 = background(electrons, nvel)
+    expected = np.empty(COUNT)
+    speeds = np.array(f0["thermal_speeds"])
+    peak = np.log(f0["density"]) - np.sum(np.log(speeds))
+    peak -= 0.5 * nvel * np.log(2 * np.pi)
+    arrays = (markers.weights, markers.velocities, markers.log_f)
+    numpy_kernel(*arrays, np.array(f0["drift"]), 1 / speeds, peak, expected)
+    difference = np.abs(weights_of(markers, f0) - expected) / markers.weights
+    assert difference.max() < 1e-14
 
 
 def test_float32_keeps_a_small_perturbation_and_the_far_tail():

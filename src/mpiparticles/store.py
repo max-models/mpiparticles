@@ -318,6 +318,16 @@ class ParticleStore:
 
         A view, stale after :meth:`reserve` as the other fields; 0 in unused columns.
 
+        Parameters
+        ----------
+        name : str
+            One of ``extra_names``.
+
+        Returns
+        -------
+        array, shape (capacity,)
+            The values, in the store's dtype and on its device.
+
         Raises
         ------
         KeyError
@@ -819,7 +829,18 @@ class ParticleStore:
         return self.ids[: self._length][self._alive[: self._length]]
 
     def active_extra(self, name: str) -> Array:
-        """Return a copy of the extra column ``name`` of the alive markers, ``(n,)``."""
+        """Return a copy of the extra column ``name`` of the alive markers.
+
+        Parameters
+        ----------
+        name : str
+            One of ``extra_names``.
+
+        Returns
+        -------
+        array, shape (num_alive,)
+            The values, in storage order.
+        """
         return self.extra(name)[: self._length][self._alive[: self._length]]
 
     def set_active_positions(self, positions: Array) -> None:

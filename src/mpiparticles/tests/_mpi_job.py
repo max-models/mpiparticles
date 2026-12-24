@@ -5,6 +5,7 @@ Every rank checks its part and the job aborts on any failure.
 
 from __future__ import annotations
 
+import os
 import sys
 import traceback
 
@@ -210,6 +211,9 @@ def extra_columns_job() -> None:
         labels = host(store.active_weights())
         for k, name in enumerate(store.extra_names):
             assert np.array_equal(host(store.active_extra(name)), -labels * (k + 2))
+        if store.tracks_ids:
+            # the ids travel behind the extra columns and their padding
+            assert np.array_equal(host(store.active_ids()), labels - 1)
         everywhere = gather_columns(store.active_weights(), COMM, root=None)
         assert np.unique(everywhere).size == everywhere.size == total
 
@@ -250,6 +254,8 @@ def extra_columns_job() -> None:
 
 
 def main() -> None:
+    if os.environ.get("CUNUMPY_FAKE_CUPY") == "1":
+        xp.mpi.set_mpi_cuda_aware(True)  # its device arrays are host memory
     if "extra" in sys.argv[1:]:
         extra_columns_job()
         return

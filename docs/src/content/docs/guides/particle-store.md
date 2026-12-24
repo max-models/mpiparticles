@@ -42,7 +42,8 @@ store.active_extra("log_f")  # a copy for the alive markers
 ```
 
 The values follow their marker through sorting, compaction, snapshots and migration. A missing or
-unknown name raises `ValueError`: no marker gets a value nobody chose. `restore` takes only a snapshot
+unknown name raises `ValueError`: no marker gets a value nobody chose. So the marker sources and
+`MarkerView.add`, which give none, do not work with such a store. `restore` takes only a snapshot
 with the same columns. A store without extra columns stores and sends nothing more. The
 [delta-f weights](/mpiparticles/tutorials/delta-f-markers/) use such a column.
 
