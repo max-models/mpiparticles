@@ -43,6 +43,7 @@ Examples
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -159,6 +160,44 @@ class _Source:
     """The flux fraction and `inject` shared by the sources."""
 
     _flux_fraction: float = 1.0
+    #: The attributes a run changes, besides those of the base classes (`state`).
+    _STATE: tuple[str, ...] = ()
+
+    @classmethod
+    def _state_names(cls) -> list[str]:
+        return [name for base in cls.__mro__ for name in vars(base).get("_STATE", ())]
+
+    def state(self) -> dict[str, Any]:
+        """Return a copy of what emitting has changed: the counters and remainders.
+
+        With `set_state` and the state of `generators` a source built with the
+        same arguments goes on as this one.
+        """
+        return {
+            name: copy.deepcopy(getattr(self, name)) for name in self._state_names()
+        }
+
+    def set_state(self, state: dict[str, Any]) -> None:
+        """Go on from a `state` of a source of this class.
+
+        Raises
+        ------
+        ValueError
+            If the state is of another class of source.
+        """
+        names = self._state_names()
+        if set(state) != set(names):
+            raise ValueError(
+                f"a state of {sorted(state)} does not fit a {type(self).__name__}, "
+                f"which has {sorted(names)}"
+            )
+        for name in names:
+            setattr(self, name, copy.deepcopy(state[name]))
+
+    @property
+    def generators(self) -> list[Any]:
+        """Return the random generators the source draws from (perhaps shared ones)."""
+        return [self._rng]
 
     @property
     def flux_fraction(self) -> float:
@@ -225,6 +264,7 @@ class _CountedSource(_Source):
     """A source at a fixed rate that carries its fractional marker."""
 
     _marker_remainder: float = 0.0
+    _STATE = ("_marker_remainder",)
 
     def _count(self, exact_per_step: float) -> int:
         """Markers of this step for ``exact_per_step`` new ones, carrying the remainder."""
@@ -276,6 +316,8 @@ class PlanarFluxInjector1D(_CountedSource):
     sampling : ImportanceSampling, optional
         Importance sampling of the injected markers.
     """
+
+    _STATE = ("_next_direction", "_next_thermalization_direction")
 
     def __init__(
         self,
@@ -456,6 +498,8 @@ class PlanarFluxInjector2D(_CountedSource):
 
     #: Axisymmetric (x, r) source: a disc or annulus at x = x_source, emitting rings.
     cylindrical = False
+
+    _STATE = ("_next_direction", "_next_thermalization_direction", "_mean_bias")
 
     def __init__(
         self,
@@ -708,6 +752,8 @@ class PlanarFluxInjector3D(_CountedSource):
     rethermalize : bool
         Whether a code resamples the velocities of markers crossing the plane.
     """
+
+    _STATE = ("_next_direction", "_next_thermalization_direction")
 
     def __init__(
         self,
@@ -987,6 +1033,8 @@ class UniformVolumeSource(_CountedSource):
     #: Axisymmetric (x, r) source: ``rate`` is the total rate [1/s] in the annulus.
     cylindrical = False
 
+    _STATE = ("_rate", "_mean_bias")
+
     def __init__(
         self,
         bounding_box: BoundingBox,
@@ -1203,6 +1251,11 @@ class ProfiledVolumeSource(UniformVolumeSource):
         self._table_cdf = xp.asarray(cdf / cdf[-1])
         self._position_rng = self._rng if pair_rng is None else as_generator(pair_rng)
 
+    @property
+    def generators(self) -> list[Any]:
+        """Return the generators of the velocities and of the positions."""
+        return [self._rng, self._position_rng]
+
     def _draw_positions(self, num: int) -> Array:
         """Positions ``(ndim, num)``: the inverse CDF along ``axis``, uniform elsewhere."""
         ndim = self._bounding_box.ndim
@@ -1278,6 +1331,8 @@ class ChargeBalanceSource(_Source):
         The random generator, or a seed for a new one; None takes the
         process stream (`as_generator`).
     """
+
+    _STATE = ("_emitted_weight",)
 
     def __init__(
         self,
@@ -1378,6 +1433,8 @@ class ReemissionSource(_Source):
     z_range : tuple of float, optional
         The z extent of a 3-D plane [m].
     """
+
+    _STATE = ("_emitted_weight", "_elapsed")
 
     def __init__(
         self,
@@ -1679,6 +1736,8 @@ class SurfaceSource(_CountedSource):
         The samples of the marching cubes along the longest side of a 3-D object's box,
         and again of the selected part's box.
     """
+
+    _STATE = ("_mean_bias",)
 
     def _init_triangles(
         self,
@@ -2071,6 +2130,16 @@ class SurfaceConversionSource(SurfaceSource):
 
     #: The emission is not a fixed rate the ranks share (see the class doc).
     shares_flux = False
+
+    _STATE = (
+        "_points",
+        "_segments",
+        "_weights",
+        "_pending",
+        "absorbed",
+        "emitted",
+        "emitted_per_segment",
+    )
 
     def __init__(
         self,

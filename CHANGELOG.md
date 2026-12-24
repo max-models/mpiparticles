@@ -6,6 +6,9 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- The sources have `state()`, `set_state(state)` and `generators`: the counters and remainders
+  emitting changes, and the random generators a source draws from, so that a saved run goes on
+  with the same markers.
 - `UniformVolumeSource` and `ProfiledVolumeSource` take `temperature_ev`, the temperature of the
   created particles; without it they have the species' own, as before.
 - `ReemissionSource` emits from a plane in 3-D (`y_range` and `z_range`).
