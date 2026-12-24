@@ -84,21 +84,21 @@ def test_every_operation_leaves_the_markers_of_a_store_with_ids(operation, dtype
     assert without.id_allocator.next_id == 0
 
 
-def test_a_sort_without_ids_takes_a_scratch_row_of_the_markers_type(monkeypatch):
+def test_a_sort_without_ids_passes_the_sentinels_to_one_kernel(monkeypatch):
     if xp.get_backend() != "numpy":
-        pytest.skip("the kernel gathers host rows only")
+        pytest.skip("the kernel reorders host storage only")
     import mpiparticles.store as store_module
 
-    original, gathered = store_module.GATHER_ROW, []
+    original, calls = store_module.SORT_ROWS, []
 
-    def recording(row, order, scratch):
-        gathered.append((row.dtype, scratch.nbytes))
-        original(row, order, scratch)
+    def recording(positions, velocities, weights, ids, extra, order):
+        calls.append((positions.dtype, ids.shape, extra.shape))
+        original(positions, velocities, weights, ids, extra, order)
 
-    monkeypatch.setattr(store_module, "GATHER_ROW", recording)
+    monkeypatch.setattr(store_module, "SORT_ROWS", recording)
     store = make_store(8, track_ids=False, dtype=np.float32)
     store.sort_by_key(xp.asarray(np.arange(8)[::-1].copy()), num_keys=8)
-    assert gathered == [(np.dtype(np.int32), 8 * 4)] * (2 + 3 + 1)
+    assert calls == [(np.dtype(np.float32), (1,), (1, 1))]
 
 
 def test_there_are_no_ids_to_read_or_to_give():

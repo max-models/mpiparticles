@@ -51,6 +51,13 @@ def test_extra_columns_follow_their_markers(size):
 
 
 @pytest.mark.parametrize("size", [2, 3, 4])
+def test_sort_job_keeps_columns_aligned(size):
+    result = run(size, "sort")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"OK size={size} sort" in result.stdout
+
+
+@pytest.mark.parametrize("size", [2, 3, 4])
 def test_bad_dtype_job(size):
     result = run(size, "bad-dtype")
     assert result.returncode == 0, result.stdout + result.stderr

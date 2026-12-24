@@ -6,6 +6,11 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- `sort_rows` host kernel (C++, Pyccel and NumPy fallback): one call reorders every marker
+  column (`positions`, `velocities`, `weights`, `ids` and all `extra` rows) in place by a
+  permutation; `ParticleStore.sort_by_key` uses it on NumPy storage, and a dense non-negative
+  integer key range now picks the compiled counting sort automatically when `num_keys` is
+  not given. The general radix argsort comes from cunumpy's compiled host kernel.
 - `ParticleStore(extra=("name", ...))`: extra scalar columns per marker, which follow it through
   sorting, compaction, snapshots and migration (`extra(name)`, `active_extra(name)`,
   `add(..., extra={...})`).

@@ -17,6 +17,7 @@ from mpiparticles.ids import IdAllocator
 from mpiparticles.kernels.compact_rows import kernel as COMPACT_ROWS
 from mpiparticles.kernels.counting_sort import kernel as COUNTING_SORT
 from mpiparticles.kernels.gather_row import kernel as GATHER_ROW
+from mpiparticles.kernels.sort_rows import kernel as SORT_ROWS
 
 #: The factor by which :meth:`ParticleStore.reserve` grows the storage. A quarter
 #: rather than doubling: a store holds at most a quarter more columns than it
@@ -690,6 +691,22 @@ class ParticleStore:
                 self.compact()
         return count, xp.algorithms.sort_by_key(keys)[1]
 
+    def _dense_key_count(self, keys: Array) -> int | None:
+        """Return a compact key range for a host integer sort, or None for the radix sort."""
+        if type(self._positions) is not np.ndarray or keys.dtype.kind not in "iu":
+            return None
+        alive = self._alive[: self._length]
+        active = keys if bool(alive.all()) else keys[alive]
+        if active.size == 0:
+            return 0
+        low = int(active.min())
+        if low < 0:
+            return None
+        high = int(active.max())
+        if high >= max(2 * self._length, 1 << 20):
+            return None
+        return high + 1
+
     def _counting_sort(self, keys: Array, num_keys: int) -> tuple[Array, Array]:
         """Return the start of each key and the stable order, dead markers last."""
         end = self._length
@@ -719,13 +736,30 @@ class ParticleStore:
         )
         return xp.to_numpy(starts).astype(xp.int64), order
 
+    def _sort_rows(self, order: Array) -> None:
+        """Apply the full permutation ``order`` to all host storage columns in place.
+
+        One compiled ``sort_rows`` call carries every marker field: positions,
+        velocities, weights, ids and every extra row. ``order`` has one entry per
+        stored column (dead ones included) and maps new column ``i`` to old
+        column ``order[i]``; columns at or after ``len(order)`` stay empty.
+        """
+        SORT_ROWS(
+            self._positions,
+            self._velocities,
+            self._weights,
+            _NO_IDS if self._ids is None else self._ids,
+            _no_extra(self._dtype) if self._extra is None else self._extra,
+            order,
+        )
+
     def _gather(self, order: Array) -> None:
         """Make the columns ``order`` the first ``len(order)`` columns of the storage.
 
         In place, one row at a time through one scratch row: the sort needs that row
-        on top of the storage, not a second set of it. On the host the
-        rows are gathered by the compiled kernel ``gather_row``, on all threads: as int64
-        (float64, ids) or int32 (float32), the bits copied.
+        on top of the storage, not a second set of it. Used on the device (and for
+        prefix orders that are not a full permutation): on the host Pyccel the rows
+        are gathered by the compiled kernel ``gather_row``, on all threads.
         """
         count = int(order.shape[0])
         fields = self._marker_fields()
@@ -795,12 +829,20 @@ class ParticleStore:
         with sp.region("mpiparticles.sort_by_key", tags=PROFILE_TAGS):
             if num_keys is None:
                 starts = None
-                count, order = self._argsort_alive(keys)
+                dense = self._dense_key_count(keys) if end else None
+                if dense is not None:
+                    _, order = self._counting_sort(keys, dense)
+                    count = int(xp.count_nonzero(self._alive[:end]))
+                else:
+                    count, order = self._argsort_alive(keys)
             else:
                 starts, order = self._counting_sort(keys, int(num_keys))
                 count = int(starts[-1])
             if order is not None and count:
-                self._gather(order[:count])
+                if type(self._positions) is np.ndarray:
+                    self._sort_rows(order)
+                else:
+                    self._gather(order[:count])
             self._keep_first(count)
             if self.capacity > SHRINK_ABOVE * max(count, 1) and (
                 self.capacity > MIN_CAPACITY

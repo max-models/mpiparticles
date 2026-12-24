@@ -494,25 +494,24 @@ def test_a_float32_store_sorts_like_a_float64_one():
     assert np.array_equal(host(wide.weights[:count]), host(narrow.weights[:count]))
 
 
-def test_every_row_of_a_float32_store_is_gathered_by_the_kernel(monkeypatch):
+def test_one_compiled_call_reorders_a_float32_store(monkeypatch):
     if xp.get_backend() != "numpy":
-        pytest.skip("the kernel gathers host rows only")
+        pytest.skip("the kernel reorders host storage only")
     import mpiparticles.store as store_module
 
-    original = store_module.GATHER_ROW
-    gathered = []
+    original = store_module.SORT_ROWS
+    calls = []
 
-    def recording(row, order, scratch):
-        gathered.append((row.dtype, scratch.dtype))
-        original(row, order, scratch)
+    def recording(positions, velocities, weights, ids, extra, order):
+        calls.append((positions.dtype, ids.dtype, extra.dtype, order.shape))
+        original(positions, velocities, weights, ids, extra, order)
 
-    monkeypatch.setattr(store_module, "GATHER_ROW", recording)
+    monkeypatch.setattr(store_module, "SORT_ROWS", recording)
     store = filled_store(50, dtype=np.float32)
     store.sort_by_key(xp.asarray(np.arange(50)[::-1].copy()), num_keys=50)
-    rows = store.ndim + store.nvel + 2  # positions, velocities, weights, ids
-    assert len(gathered) == rows
-    assert gathered.count((np.dtype(np.int32), np.dtype(np.int32))) == rows - 1
-    assert gathered[-1] == (np.dtype(np.int64), np.dtype(np.int64))
+    assert calls == [
+        (np.dtype(np.float32), np.dtype(np.int64), np.dtype(np.float32), (50,))
+    ]
 
 
 @pytest.mark.parametrize(
