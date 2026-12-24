@@ -940,13 +940,33 @@ def test_a_nearly_flat_edge_emits_evenly_along_itself(tilt: float) -> None:
     (x, _), _ = source.sample(20_000, 1.0)
     assert x.min() >= 0.0 and x.max() <= L
     assert abs(x.mean() - L / 2) < 4.0 * L / np.sqrt(12.0 * x.size)
+    # not a few steps, which a quotient of two rounded differences would give
+    assert np.unique(x).size > 0.99 * x.size
+
+
+def test_an_edge_at_a_radius_of_round_off_is_on_the_axis() -> None:
+    # the only edge selected gives no radius to compare with, but it has a length
+    below = Polygon(vertices=[(0.0, -R), (L, -R), (L, 1e-17), (0.0, 1e-17)])
+    source = SurfaceSource(below, 1.0, select=lambda m, n: n[1] > 0.5)
+    with pytest.raises(ValueError, match="above the axis"):
+        source.cylindrical = True
+
+
+def test_a_marker_can_start_on_the_axis() -> None:
+    class Zeros:
+        random = staticmethod(np.zeros)
+
+    source = _revolved([(L, 0.0), (L, R), (0.0, R), (0.0, 0.0)], offset=0.0)
+    source._rng = Zeros()
+    np.testing.assert_array_equal(source._draw_points(2)[:2], [[L, L], [0.0, 0.0]])
 
 
 @pytest.mark.parametrize("conversion", [False, True])
 def test_a_marker_put_across_the_axis_is_reflected(conversion: bool) -> None:
-    # the wall of a thin hole faces the axis; `offset` is larger than its radius
+    # the wall of a thin hole faces the axis; `offset` is larger than its radius, so
+    # the marker lands in the hole on the other side
     tube = Polygon(vertices=[(0.0, 0.01), (L, 0.01), (L, R), (0.0, R)])
-    options = {"select": lambda m, n: n[1] < -0.5, "offset": 0.03, "rng": 1}
+    options = {"select": lambda m, n: n[1] < -0.5, "offset": 0.015, "rng": 1}
     species = Species(ndim=2, nvel=3)
     if conversion:
         source = SurfaceConversionSource(tube, "ions", 1.0, **options)
@@ -958,7 +978,7 @@ def test_a_marker_put_across_the_axis_is_reflected(conversion: bool) -> None:
         )
         source.cylindrical = True
     assert species.inject(source, 1.0) == 500
-    np.testing.assert_allclose(species.positions[1], 0.02)
+    np.testing.assert_allclose(species.positions[1], 0.005)
     # past the axis they fly outwards
     assert np.all(species.velocities[1] > 0.0)
 
