@@ -43,6 +43,13 @@ def test_stores_without_ids_migrate_like_those_with_them(size):
     assert f"OK size={size} without-ids" in result.stdout
 
 
+@pytest.mark.parametrize("size", [2, 4])
+def test_extra_columns_follow_their_markers(size):
+    result = run(size, "extra")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"OK size={size} extra" in result.stdout
+
+
 @pytest.mark.parametrize("size", [2, 3, 4])
 def test_bad_dtype_job(size):
     result = run(size, "bad-dtype")

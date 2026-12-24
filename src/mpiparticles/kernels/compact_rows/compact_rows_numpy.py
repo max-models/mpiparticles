@@ -13,6 +13,7 @@ def compact_rows(
     velocities: np.ndarray,
     weights: np.ndarray,
     ids: np.ndarray,
+    extra: np.ndarray,
     alive: np.ndarray,
     start: int,
     stop: int,
@@ -28,4 +29,6 @@ def compact_rows(
         weights[target] = weights[kept]
         if ids.shape[0] == alive.shape[0]:
             ids[target] = ids[kept]
+        if extra.shape[1] == alive.shape[0]:
+            extra[:, target] = extra[:, kept]
     out[0] = count

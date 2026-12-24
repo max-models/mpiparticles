@@ -50,14 +50,18 @@ def _flagged(store: ParticleStore, mask: Array) -> Array:
 
 @sp.profile("mpiparticles.migrate.place", tags=PROFILE_TAGS)
 def _place_arrivals(
-    store: ParticleStore, leaving: Array, arrived: Array, arrived_ids: Array | None
+    store: ParticleStore,
+    leaving: Array,
+    arrived: Array,
+    arrived_ids: Array | None,
+    arrived_extra: Array | None = None,
 ) -> None:
     """Put the arrivals into the leavers' rows; append the rest, kill the rows left over.
 
     ``leaving`` are the rows that were sent away, ``arrived`` the received
     ``(position, velocity, weight)`` rows and ``arrived_ids`` their ids (None for a
-    store that keeps none). The
-    first arrivals take the leavers' rows, so a steady exchange adds no dead
+    store that keeps none) and ``arrived_extra`` the ``(num_extra, n)`` values of the
+    store's extra columns (None for a store without). The first arrivals take the leavers' rows, so a steady exchange adds no dead
     rows and the markers that stayed keep their rows; the leaver rows without
     an arrival die (the next compaction drops them), the arrivals without a
     leaver row are appended.
@@ -79,6 +83,7 @@ def _place_arrivals(
             columns[ndim : ndim + nvel, :filled],
             columns[ndim + nvel, :filled],
             None if arrived_ids is None else arrived_ids[:filled],
+            None if arrived_extra is None else arrived_extra[:, :filled],
         )
     if count > filled:
         mask = xp.zeros(store.length, dtype=bool)
@@ -91,6 +96,7 @@ def _place_arrivals(
             extra[ndim : ndim + nvel],
             extra[ndim + nvel],
             None if arrived_ids is None else arrived_ids[filled:],
+            None if arrived_extra is None else arrived_extra[:, filled:],
         )
 
 
@@ -120,12 +126,14 @@ def _pack_into(
     nvel: int,
     tag: float | None,
     ids: Array | None = None,
+    num_extra: int = 0,
 ) -> None:
     """Write ``store``'s leavers into ``columns`` (``(width, total)``) from ``start``.
 
     ``ids`` is the store's id array (not gathered) or ``None`` when it keeps
     none; with it the rows end in the raw id bits, so one float matrix carries markers and ids.
-    Each field is gathered directly from its component row into the output:
+    ``num_extra`` rows between the tag and the ids hold the extra columns, zero where
+    this store has fewer. Each field is gathered directly from its component row into the output:
     one copy instead of fancy-index, concatenate and transpose copies.
     """
     end = start + int(leaving.size)
@@ -145,6 +153,13 @@ def _pack_into(
     if tag is not None:
         columns[row, start:end] = tag
         row += 1
+    for name in store.extra_names:
+        xp.take(store.extra(name), leaving, out=columns[row, start:end])
+        row += 1
+    padding = num_extra - len(store.extra_names)
+    if padding > 0:
+        columns[row : row + padding, start:end] = 0.0
+        row += padding
     if ids is not None:
         if _id_width(store.dtype) == 1:
             xp.take(ids, leaving, out=columns[row].view(xp.int64)[start:end])
@@ -235,7 +250,9 @@ def _migrate(
         return [(0, 0)] * len(stores)
     nvel = max(s.nvel for s in stores)
     tagged = len(stores) > 1
-    width = ndim + nvel + 1 + int(tagged) + (id_width if with_ids else 0)
+    num_extra = max(len(s.extra_names) for s in stores)
+    first_extra = ndim + nvel + 1 + int(tagged)
+    width = first_extra + num_extra + (id_width if with_ids else 0)
     owner_column = ndim + nvel + 1
     if mask_problem is not None:
         _raise_mask_problem(decomposition, width, dtype, mask_problem)
@@ -264,6 +281,7 @@ def _migrate(
             nvel,
             float(index) if tagged else None,
             store.ids if store.tracks_ids else None,
+            num_extra,
         )
         start = end
     packed = columns.T if total_markers else xp.zeros((0, width), dtype=dtype)
@@ -284,7 +302,9 @@ def _migrate(
             mine = xp.nonzero(owner == index)[0]
             rows = arrived[mine]
             row_ids = None if row_ids is None else row_ids[mine]
-        _place_arrivals(store, leaving, _unpack(store, rows, nvel), row_ids)
+        stop = first_extra + len(store.extra_names)
+        extra = rows[:, first_extra:stop].T if store.extra_names else None
+        _place_arrivals(store, leaving, _unpack(store, rows, nvel), row_ids, extra)
         counts.append((int(leaving.size), int(rows.shape[0])))
     return counts
 
@@ -307,7 +327,7 @@ def migrate(
     last column (two columns for float32 markers) as their raw int64 bits, so
     ids are never cast to float values and stay exact above ``2**53``. A store
     that keeps no ids (:meth:`~ParticleStore.track_ids`, the same on every rank)
-    sends none. The markers must be float32 or float64; another dtype raises :class:`ValueError`
+    sends none. The store's extra columns, if any, travel in columns of their own. The markers must be float32 or float64; another dtype raises :class:`ValueError`
     naming it before the exchange. The arrivals, with their ids kept, take the
     rows of the leavers; arrivals beyond that are appended, and leaver rows
     left without an arrival are marked dead (the next
@@ -355,8 +375,8 @@ def migrate_all(
 
     For the species of a model: one collective for all of them instead of one
     per store, so the ranks wait for the slowest one once. The stores need the
-    same ``ndim`` and dtype; their ``nvel`` may differ (the rows are padded to
-    the largest, and a column says which store a row belongs to). Every rank
+    same ``ndim`` and dtype; their ``nvel`` and their extra columns may differ (the rows
+    are padded to the largest, and a column says which store a row belongs to). Every rank
     passes its stores in the same order.
 
     Parameters

@@ -175,7 +175,84 @@ def without_ids_job() -> None:
         print(f"OK size={SIZE} without-ids")
 
 
+def extra_columns_job() -> None:
+    """Every extra value stays with its marker, in one store and in an exchange of two."""
+    deco = BoxDecomposition(COMM, [0.0, 0.0], [1.0, 1.0], PROC_SIZES, periodic=True)
+    widths = []
+    original = mpiarray.migrate
+
+    def recording(destinations, rows, **kwargs):
+        widths.append(rows.shape[1])
+        return original(destinations, rows, **kwargs)
+
+    def make(nvel, names, dtype, tracked=True):
+        store = ParticleStore(
+            2,
+            nvel,
+            dtype=dtype,
+            id_allocator=IdAllocator(RANK, SIZE),
+            track_ids=tracked,
+            extra=names,
+        )
+        # the last rank starts with nothing; the weight says which marker it is
+        count = 0 if RANK == SIZE - 1 else 150
+        rng = np.random.default_rng(700 + RANK)
+        label = 1.0 + RANK + SIZE * np.arange(count, dtype=float)
+        store.add(
+            xp.asarray(rng.uniform(0.0, 1.0, (2, count))),
+            xp.zeros((nvel, count)),
+            xp.asarray(label),
+            extra={name: xp.asarray(-label * (k + 2)) for k, name in enumerate(names)},
+        )
+        return store
+
+    def check(store, total):
+        labels = host(store.active_weights())
+        for k, name in enumerate(store.extra_names):
+            assert np.array_equal(host(store.active_extra(name)), -labels * (k + 2))
+        everywhere = gather_columns(store.active_weights(), COMM, root=None)
+        assert np.unique(everywhere).size == everywhere.size == total
+
+    mpiarray.migrate = recording
+    try:
+        for dtype, id_columns in ((np.float64, 1), (np.float32, 2)):
+            for tracked in (True, False):
+                one = make(3, ("a", "b"), dtype, tracked)
+                two = make(2, ("c",), dtype, tracked)
+                none = make(3, (), dtype, tracked)
+                total = 150 * (SIZE - 1)
+                moved = 0
+                for step in range(10):
+                    rng = np.random.default_rng(10 * step + RANK)
+                    for store in (one, two, none):
+                        shift = rng.uniform(-0.3, 0.3, (2, store.length))
+                        store.positions[:, : store.length] += xp.asarray(
+                            shift.astype(dtype)
+                        )
+                    widths.clear()
+                    if step % 2:
+                        moved += migrate(one, deco)[0]
+                        migrate(two, deco)
+                        migrate(none, deco)
+                        ids = id_columns if tracked else 0
+                        assert widths == [6 + 2 + ids, 5 + 1 + ids, 6 + ids], widths
+                    else:
+                        mpiparticles.migrate_all([one, two, none], deco)
+                    if step == 5:
+                        one.compact()
+                    for store in (one, two, none):
+                        check(store, total)
+                assert COMM.allreduce(moved) > 0
+    finally:
+        mpiarray.migrate = original
+    if RANK == 0:
+        print(f"OK size={SIZE} extra")
+
+
 def main() -> None:
+    if "extra" in sys.argv[1:]:
+        extra_columns_job()
+        return
     if "bad-dtype" in sys.argv[1:]:
         bad_dtype_job()
         return

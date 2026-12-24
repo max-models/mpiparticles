@@ -49,7 +49,9 @@ send. It
 3. sends only the leavers with `mpiarray.migrate`: one float matrix with a
    `(position, velocity, weight)` row per marker, the ids in its last column (two columns for
    float32) as their raw int64 bits, so one `Alltoallv` carries markers and ids and the ids
-   stay exact above `2**53`. Stores without ids (`track_ids=False`) send no id column. When the decomposition has `neighbours` (`BoxDecomposition` has),
+   stay exact above `2**53`. Stores without ids (`track_ids=False`) send no id column.
+   The [extra columns](/mpiparticles/guides/particle-store/#extra-columns) of the store go along; they must be
+   the same on every rank. When the decomposition has `neighbours` (`BoxDecomposition` has),
    a rank exchanges with those ranks only, so the cost does not grow with the number of
    ranks; in a step where a marker goes farther than a neighbour on any rank, every rank takes
    the all-rank path for that step;
@@ -76,7 +78,7 @@ counts = migrate_all([electrons, ions], decomposition)  # [(sent, received), ...
 
 A model with several species migrates them all in one collective: the ranks wait for the
 slowest one once per step instead of once per species. The stores need the same `ndim` and dtype;
-their velocity counts may differ (the rows are padded to the largest), and a tag column (before
+their velocity counts and extra columns may differ (the rows are padded to the largest), and a tag column (before
 the id columns) says which store a row belongs to. The id columns are there when at least one of the
 stores keeps ids. Every rank passes its stores in the same order.
 
