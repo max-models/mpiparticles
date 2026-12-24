@@ -6,6 +6,8 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- `UniformVolumeSource` takes `pair_rng`, as `ProfiledVolumeSource` does: electron and ion sources with
+  position generators seeded alike create their markers at the same points.
 - The sources have `state()`, `set_state(state)` and `generators`: the counters and remainders
   emitting changes, and the random generators a source draws from, so that a saved run goes on
   with the same markers.

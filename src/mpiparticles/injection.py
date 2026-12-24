@@ -1013,6 +1013,11 @@ class UniformVolumeSource(_CountedSource):
     species temperature, or at ``temperature_ev``. In cylindrical ``(x, r)`` coordinates (``cylindrical = True``)
     ``rate`` is the total in the annulus and the rings are weighted by ``r``.
 
+    Sources whose ``pair_rng`` generators are seeded alike draw their positions from
+    identical streams, so a pair of sources for an electron and an ion species creates
+    the two at the same positions (as ionization does) as long as both make the same
+    number of markers per step. The velocities come from ``rng`` and differ.
+
     Parameters
     ----------
     bounding_box : BoundingBox
@@ -1022,6 +1027,8 @@ class UniformVolumeSource(_CountedSource):
     rng : generator, int or None
         The random generator, or a seed for a new one; None takes the
         process stream (`as_generator`).
+    pair_rng : generator, int or None
+        The generator of the positions; ``rng`` if None.
     sampling : ImportanceSampling, optional
         Importance sampling: markers are drawn from its sampling distribution and
         carry ``f / s`` in their weight.
@@ -1046,6 +1053,7 @@ class UniformVolumeSource(_CountedSource):
         sampling: ImportanceSampling | None = None,
         shape: str = "box",
         temperature_ev: float | None = None,
+        pair_rng: Any = None,
     ) -> None:
         """Initialize the volume source."""
         if rate < 0.0:
@@ -1074,18 +1082,24 @@ class UniformVolumeSource(_CountedSource):
         self._rate = float(rate)
         self._temperature_ev = temperature_ev
         self._rng = as_generator(rng)
+        self._position_rng = self._rng if pair_rng is None else as_generator(pair_rng)
+
+    @property
+    def generators(self) -> list[Any]:
+        """Return the generators of the velocities and of the positions."""
+        return [self._rng, self._position_rng]
 
     def _draw_positions(self, num: int) -> Array:
         """Uniform positions ``(ndim, num)`` in the creation box (or its disc)."""
         ndim = self._bounding_box.ndim
         lower, upper = _device_bounds(self)
         if self._shape == "disc":
-            draws = self._rng.random(size=(2, num))
+            draws = self._position_rng.random(size=(2, num))
             radius = 0.5 * (upper[0] - lower[0]) * xp.sqrt(draws[0])
             angle = 2.0 * np.pi * draws[1]
             centre = 0.5 * (lower + upper)
             return centre + xp.stack((radius * xp.cos(angle), radius * xp.sin(angle)))
-        return lower + (upper - lower) * self._rng.random(size=(ndim, num))
+        return lower + (upper - lower) * self._position_rng.random(size=(ndim, num))
 
     def _radial_factors(self, r: Array) -> Array:
         """Weight factors ``r / <r>`` of the rings, of mean 1 over the positions drawn."""
@@ -1188,11 +1202,6 @@ class ProfiledVolumeSource(UniformVolumeSource):
     cosine in x, uniform in y (`cosine_profile`). In cylindrical ``(x, r)`` coordinates
     that holds along r too: the rate per unit volume, not per radius, follows the profile.
 
-    Sources whose ``pair_rng`` generators are seeded alike draw their positions from
-    identical streams, so a pair of sources for an electron and an ion species creates
-    the two at the same positions (as ionization does) as long as both make the same
-    number of markers per step. The velocities come from ``rng`` and differ.
-
     Parameters
     ----------
     bounding_box : BoundingBox
@@ -1233,6 +1242,7 @@ class ProfiledVolumeSource(UniformVolumeSource):
             rng=rng,
             sampling=sampling,
             temperature_ev=temperature_ev,
+            pair_rng=pair_rng,
         )
         points = np.asarray(points, dtype=float)
         values = np.asarray(values, dtype=float)
@@ -1265,12 +1275,6 @@ class ProfiledVolumeSource(UniformVolumeSource):
         self._axis = int(axis) % bounding_box.ndim
         self._table_x = xp.asarray(fine)
         self._table_cdf = xp.asarray(cdf)
-        self._position_rng = self._rng if pair_rng is None else as_generator(pair_rng)
-
-    @property
-    def generators(self) -> list[Any]:
-        """Return the generators of the velocities and of the positions."""
-        return [self._rng, self._position_rng]
 
     def _draw_positions(self, num: int) -> Array:
         """Positions ``(ndim, num)``: the inverse CDF along ``axis``, uniform elsewhere."""

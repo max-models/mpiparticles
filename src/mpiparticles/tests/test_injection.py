@@ -617,6 +617,20 @@ def test_sources_with_alike_pair_generators_create_pairs_at_the_same_positions()
     )
 
 
+@pytest.mark.parametrize("shape", ["box", "disc"])
+def test_uniform_sources_pair_too(shape) -> None:
+    box = BoundingBox(lower_bound=(0.0, 0.0), upper_bound=(1.0, 1.0))
+    made = []
+    for seed in (1, 2):
+        species = Species(ndim=2, nvel=3, temperature_ev=10.0)
+        source = UniformVolumeSource(box, 1000.0, rng=seed, pair_rng=9, shape=shape)
+        for _ in range(2):
+            species.inject(source, 1.0)
+        made.append(species)
+    assert np.array_equal(made[0].positions, made[1].positions)
+    assert not np.array_equal(made[0].velocities, made[1].velocities)
+
+
 @pytest.mark.parametrize("profiled", [False, True])
 @pytest.mark.parametrize(
     "sampling", [None, ImportanceSampling(temperature_ratio=2.0)], ids=["plain", "is"]
@@ -1602,6 +1616,10 @@ def _sources() -> dict:
             lambda s: PlanarFluxInjector3D(0.0, 0.0, 1.0, 0.0, 1.0, current, rng=s),
         ),
         "volume": (2, lambda s: UniformVolumeSource(box, 3.3, rng=s)),
+        "volume, paired": (
+            2,
+            lambda s: UniformVolumeSource(box, 3.3, rng=s, pair_rng=s + 1),
+        ),
         "volume, sampled": (
             2,
             lambda s: UniformVolumeSource(box, 3.3, sampling=sampling, rng=s),
