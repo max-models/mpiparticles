@@ -86,7 +86,7 @@ def test_values_follow_their_markers_through_mixed_operations(dtype, track_ids):
             expected.discard(float(host(store.weights)[2]))
             store.compact()
         else:
-            # a stale mask in a one-rank exchange packs, sends and places every column
+            # a one-rank leaver mask is accepted and leaves the store unchanged
             mask = np.zeros(length, dtype=bool)
             mask[::3] = True
             migrate(store, deco, leavers=xp.asarray(mask))

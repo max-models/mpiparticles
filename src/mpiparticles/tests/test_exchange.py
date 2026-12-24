@@ -291,8 +291,30 @@ def test_a_stale_leaver_mask_is_trusted_and_keeps_the_markers():
     before = host(store.positions[:, :4]).copy()
     ids = row_ids(store).copy()
     deco = BoxDecomposition(None, [0.0], [10.0], [1])
-    # rows 0, 1 and 3 are flagged although on this one-rank decomposition they are owned
+    # a valid mask on one rank is accepted, sends nothing and leaves every row alone
     mask = xp.asarray(np.array([True, True, False, True]))
-    assert migrate(store, deco, leavers=mask) == (3, 3)
+    assert migrate(store, deco, leavers=mask) == (0, 0)
     assert np.array_equal(row_ids(store), ids)
     assert np.array_equal(host(store.positions[:, :4]), before)
+
+
+def test_a_strided_leaver_mask_is_read_without_copying():
+    store = make_store(4)
+    base = np.zeros(8, dtype=bool)
+    base[2::4] = True
+    mask = base[::2]  # non-contiguous view, length 4, [False, True, False, True]
+    assert not mask.flags.c_contiguous
+    assert host(_flagged(store, xp.asarray(mask))).tolist() == [1, 3]
+
+
+def test_migration_reads_non_contiguous_store_slices():
+    store = ParticleStore(2, 2, capacity=16, id_allocator=IdAllocator(0, 2))
+    positions = np.array([[0.0, 1.0, 2.0, 3.0], [0.5, 1.5, 2.5, 3.5]])
+    store.add(xp.asarray(positions), xp.zeros((2, 4)), xp.ones(4))
+    assert not store.positions[:, :4].flags.c_contiguous
+    before = host(store.positions[:, :4]).copy()
+    ids = row_ids(store).copy()
+    deco = BoxDecomposition(None, [0.0, 0.0], [10.0, 10.0], [1, 1])
+    assert migrate(store, deco) == (0, 0)
+    assert np.array_equal(host(store.positions[:, :4]), before)
+    assert np.array_equal(row_ids(store), ids)

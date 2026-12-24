@@ -63,7 +63,16 @@ def make_store(deco, big: bool):
     return store
 
 
-def check_state(store, deco, expected_ids):
+def assert_positions(store, expected_positions):
+    """Check that this rank's alive positions still follow their ids."""
+    mine = host(store.active_ids())
+    positions = host(store.active_positions())
+    assert positions.shape == (store.ndim, mine.size)
+    for k, marker in enumerate(mine):
+        assert np.array_equal(positions[:, k], expected_positions[int(marker)]), marker
+
+
+def check_state(store, deco, expected_ids, expected_positions=None):
     """Conservation, ownership, unique ids, and data that follows the ids."""
     assert global_count(store, COMM) == len(expected_ids)
     alive = store.alive[: store.length]
@@ -77,6 +86,15 @@ def check_state(store, deco, expected_ids):
     mine = host(store.active_ids())
     assert np.array_equal(host(store.active_weights()), weight_of(mine))
     assert np.array_equal(host(store.active_velocities()), velocity_of(mine))
+    if expected_positions is not None:
+        assert_positions(store, expected_positions)
+
+
+def positions_by_id(store):
+    """All alive markers' positions on every rank, keyed by id."""
+    ids = gather_columns(store.active_ids(), COMM, root=None)
+    positions = gather_columns(store.active_positions(), COMM, root=None)
+    return {int(marker): positions[:, k].copy() for k, marker in enumerate(ids)}
 
 
 def bad_dtype_job() -> None:
@@ -309,11 +327,92 @@ def sort_job() -> None:
         print(f"OK size={SIZE} sort")
 
 
+class RecordingComm:
+    """Wrap a communicator and record collectives and their element counts."""
+
+    _OTHER = {
+        "Allgather",
+        "allgather",
+        "Allgatherv",
+        "allgatherv",
+        "Allreduce",
+        "allreduce",
+        "Bcast",
+        "bcast",
+        "Gather",
+        "gather",
+        "Gatherv",
+        "gatherv",
+        "Scatter",
+        "scatter",
+        "Reduce",
+        "reduce",
+        "Barrier",
+        "barrier",
+        "Alltoallw",
+        "alltoallw",
+    }
+
+    def __init__(self, comm):
+        self._comm = comm
+        self.calls = []
+
+    def Get_size(self):
+        return self._comm.Get_size()
+
+    def Get_rank(self):
+        return self._comm.Get_rank()
+
+    def Alltoall(self, send, recv, *args, **kwargs):
+        counts = np.asarray(send)
+        self.calls.append(("Alltoall", int(counts.size), int(counts.sum())))
+        return self._comm.Alltoall(send, recv, *args, **kwargs)
+
+    def Alltoallv(self, send, recv, *args, **kwargs):
+        spec = send[1] if isinstance(send, (list, tuple)) and len(send) > 1 else None
+        counts = spec[0] if spec is not None else []
+        self.calls.append(("Alltoallv", sum(int(c) for c in counts), len(counts)))
+        return self._comm.Alltoallv(send, recv, *args, **kwargs)
+
+    def __getattr__(self, name):
+        attr = getattr(self._comm, name)
+        if name in self._OTHER:
+
+            def record(*args, **kwargs):
+                self.calls.append((name, None, None))
+                return attr(*args, **kwargs)
+
+            return record
+        return attr
+
+
+class _NoNeighbours:
+    """A decomposition adapter without ``neighbours`` (the all-rank exchange path)."""
+
+    def __init__(self, deco):
+        self._deco = deco
+        self.comm = deco.comm
+        self.rank = deco.rank
+        self.size = deco.size
+
+    def owners(self, positions):
+        return self._deco.owners(positions)
+
+    def owned_mask(self, positions):
+        return self._deco.owned_mask(positions)
+
+    def bounds(self, rank=None):
+        return self._deco.bounds(rank)
+
+
 def traffic_job() -> None:
-    """Only the leavers cross the exchange: not the whole marker rows."""
+    """Only the leavers cross the exchange: no dense collective or message."""
     import mpiparticles.exchange as exchange
 
-    deco = BoxDecomposition(COMM, [0.0] * 2, [1.0] * 2, PROC_SIZES, periodic=True)
+    comm = RecordingComm(COMM)
+    deco = _NoNeighbours(
+        BoxDecomposition(comm, [0.0] * 2, [1.0] * 2, PROC_SIZES, periodic=True)
+    )
     rng = np.random.default_rng(90 + RANK)
     low, high = deco.bounds()
     count = 500
@@ -345,11 +444,23 @@ def traffic_job() -> None:
     rows, shapes = records[0]
     assert rows == sent and rows <= 5, (rows, sent)
     assert shapes == [(rows, 2 + 2 + 1 + 1)], shapes
+    # the actual MPI collectives: one count vector and one leaver-row Alltoallv
+    names = [call[0] for call in comm.calls]
+    assert names == ["Alltoall", "Alltoallv"], comm.calls
+    _, count_slots, sent_total_counts = comm.calls[0]
+    assert count_slots == SIZE and sent_total_counts == 5, comm.calls[0]
+    _, sent_elements, peer_slots = comm.calls[1]
+    width = 2 + 2 + 1 + 1
+    assert sent_elements == rows * width and rows <= 5, comm.calls[1]
+    assert peer_slots == SIZE, comm.calls[1]
     total_sent = COMM.allreduce(sent)
     assert total_sent > 0 and total_sent <= 5 * SIZE
     assert global_count(store, COMM) == count * SIZE
     if RANK == 0:
-        print(f"OK size={SIZE} traffic")
+        print(
+            f"OK size={SIZE} traffic rows={rows} elements={sent_elements} "
+            f"counts={sent_total_counts}"
+        )
 
 
 def few_job() -> None:
@@ -416,11 +527,13 @@ def three_d_job() -> None:
         store.extra("a")[:count] = xp.asarray(-weight_of(mine_ids))
         store.extra("b")[:count] = xp.asarray(2 * weight_of(mine_ids))
     expected = set(gather_columns(store.active_ids(), COMM, root=None).tolist())
+    positions_before = positions_by_id(store)
     sent, received = migrate(store, deco)
     assert COMM.allreduce(sent) == COMM.allreduce(received)
     assert COMM.allreduce(sent) > 0
     ids_after = gather_columns(store.active_ids(), COMM, root=None)
     assert ids_after.size == len(expected) and set(ids_after.tolist()) == expected
+    assert_positions(store, positions_before)
     alive = store.alive[: store.length]
     assert bool(xp.all(~alive | deco.owned_mask(store.positions[:, : store.length])))
     mine = host(store.active_ids())
@@ -489,6 +602,7 @@ def main() -> None:
             )
         )
         length_before = store.length
+        positions_before = positions_by_id(store)
         sent, received = migrate(store, deco)
     finally:
         mpiarray.migrate = original
@@ -507,7 +621,7 @@ def main() -> None:
     # arrivals take the leavers' rows: only the extra arrivals grow the store
     assert store.length == length_before + max(0, received - sent)
     assert store.num_alive == length_before - sent + received
-    check_state(store, deco, ids_before)
+    check_state(store, deco, ids_before, expected_positions=positions_before)
 
     # everything is home now: a second migration sends nothing but still runs
     assert migrate(store, deco) == (0, 0)
@@ -526,9 +640,10 @@ def main() -> None:
     mask = ~deco.owned_mask(flagged.positions[:, :count])
     mask[-1] = True
     expected_flagged = int(xp.count_nonzero(flagged.alive[:count] & mask))
+    flagged_positions = positions_by_id(flagged)
     sent, received = migrate(flagged, deco, leavers=xp.asarray(mask))
     assert sent == expected_flagged
-    check_state(flagged, deco, flagged_ids)
+    check_state(flagged, deco, flagged_ids, expected_positions=flagged_positions)
     total_flagged = COMM.allreduce(sent)
     assert total_flagged == COMM.allreduce(received) and total_flagged > 0
 
@@ -574,9 +689,10 @@ def main() -> None:
         count = store.length
         step = rng.uniform(-0.3, 0.3, size=(2, count))
         store.positions[:, :count] += xp.asarray(step)
+        positions_before = positions_by_id(store)
         migrate(store, deco)
         store.compact_if_needed()
-        check_state(store, deco, ids_before)
+        check_state(store, deco, ids_before, expected_positions=positions_before)
     store.compact()
     check_state(store, deco, ids_before)
 
@@ -637,6 +753,29 @@ def main() -> None:
         pass
     else:
         raise AssertionError("a wrong-size leaver mask was accepted")
+
+    # a wrong-dtype leaver mask on one rank raises on every rank
+    try:
+        if RANK == 0:
+            migrate(store, deco, leavers=xp.ones(store.length, dtype=np.int64))
+        else:
+            migrate(store, deco)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a wrong-dtype leaver mask was accepted")
+
+    # a wrong number of leaver masks for migrate_all on one rank raises everywhere
+    dummy = ParticleStore(2, 2, id_allocator=IdAllocator(RANK, SIZE, next_id=RANK))
+    try:
+        if RANK == 0:
+            mpiparticles.migrate_all([store, dummy], deco, leavers=[None])
+        else:
+            mpiparticles.migrate_all([store, dummy], deco)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a wrong count of leaver masks was accepted")
 
     # markers every rank loaded alike: each keeps its share
     shared = ParticleStore(2, 3, id_allocator=IdAllocator(RANK, SIZE))

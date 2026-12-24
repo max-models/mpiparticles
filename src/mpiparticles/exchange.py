@@ -246,6 +246,10 @@ def _migrate(
     # the dtype is checked with or without ids
     id_width = _id_width(dtype)
     with_ids = any(s.tracks_ids for s in stores)
+    if decomposition.size == 1 and leavers is not None:
+        if mask_problem is not None:
+            raise ValueError(mask_problem)
+        return [(0, 0)] * len(stores)
     nvel = max(s.nvel for s in stores)
     tagged = len(stores) > 1
     num_extra = max(len(s.extra_names) for s in stores)
