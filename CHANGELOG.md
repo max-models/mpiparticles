@@ -6,6 +6,11 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- `ParticleStore(extra=("name", ...))`: extra scalar columns per marker, which follow it through
+  sorting, compaction, snapshots and migration (`extra(name)`, `active_extra(name)`,
+  `add(..., extra={...})`).
+- Delta-f (control-variate) weights for a Maxwellian background: `delta_weights` (a compiled
+  kernel), `loading_log_f` and `maxwellian_log_f`, and `sample_species(..., log_f=True)`.
 - `UniformVolumeSource` takes `pair_rng`, as `ProfiledVolumeSource` does: electron and ion sources with
   position generators seeded alike create their markers at the same points.
 - The sources have `state()`, `set_state(state)` and `generators`: the counters and remainders

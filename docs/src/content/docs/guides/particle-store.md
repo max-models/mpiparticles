@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-`ParticleStore(ndim, nvel, *, capacity=16, dtype=float64, track_ids=True)` holds the markers of one rank. All
+`ParticleStore(ndim, nvel, *, capacity=16, dtype=float64, track_ids=True, extra=())` holds the markers of one rank. All
 arrays are made through `cunumpy`, so they are NumPy arrays on the CPU and CuPy arrays on a GPU.
 
 | Accessor     | Shape                 | Content                                   |
@@ -15,6 +15,7 @@ arrays are made through `cunumpy`, so they are NumPy arrays on the CPU and CuPy 
 | `weights`    | `(capacity,)`         | weights, 1 for unused columns             |
 | `alive`      | `(capacity,)` bool    | whether a column holds a live marker      |
 | `ids`        | `(capacity,)` int64   | stable marker ids (not with `track_ids=False`, see [Ids](/mpiparticles/guides/ids/)) |
+| `extra(name)` | `(capacity,)`        | an extra column named at the start, 0 for unused columns |
 
 The accessors return the full-capacity arrays; the first `length` columns (the high-water mark)
 are in use, `num_alive` of them alive. Kernels take strided in-place views of
@@ -27,6 +28,24 @@ and ids) and returns their ids (`None` in a store without ids). When the capacit
 which allocates new arrays: **views taken earlier go stale**. Call `reserve(n)` once before
 taking views for a push, and take the views again after any `add`, `reserve`, `restore` or `migrate`.
 Storage never reallocates during a push.
+
+## Extra columns
+
+A store can carry more values per marker, in its dtype and on its device: name them when making it,
+and give a value for each of them with every `add` and `replace_rows` (an array or one number).
+
+```python
+store = ParticleStore(ndim=1, nvel=3, extra=("log_f",))
+store.add(positions, velocities, weights, extra={"log_f": log_f})
+store.extra("log_f")[: store.length]  # a view of the stored rows
+store.active_extra("log_f")  # a copy for the alive markers
+```
+
+The values follow their marker through sorting, compaction, snapshots and migration. A missing or
+unknown name raises `ValueError`: no marker gets a value nobody chose. So the marker sources and
+`MarkerView.add`, which give none, do not work with such a store. `restore` takes only a snapshot
+with the same columns. A store without extra columns stores and sends nothing more. The
+[delta-f weights](/mpiparticles/tutorials/delta-f-markers/) use such a column.
 
 ## Dead markers and compaction
 

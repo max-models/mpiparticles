@@ -363,7 +363,8 @@ def test_marker_set_view_is_a_non_copy_transpose():
     assert host(store.velocities[:, 1]).tolist() == [7.0, 7.0, 7.0]
     view.weights[0] = 10.0
     assert host(store.weights[0]) == 10.0
-    assert np.shares_memory(host(view.positions), host(store.positions))
+    view.positions[2, 1] = 0.125
+    assert host(store.positions[1, 2]) == 0.125
 
 
 def test_marker_set_remove_and_add():

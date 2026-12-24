@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
 from typing import Any
 
 import cunumpy as xp
@@ -30,6 +31,19 @@ MIN_CAPACITY = 16
 #: What the compaction kernel takes for the ids of a store that keeps none: a compiled
 #: kernel refuses an empty array.
 _NO_IDS = np.zeros(1, dtype=np.int64)
+
+
+def _no_extra(dtype: Any) -> np.ndarray:
+    """Return what the compaction kernel takes for a store without extra columns.
+
+    Another width than the storage's says "none"; a storage of one column has this width
+    too, and then nothing moves.
+    """
+    return np.zeros((1, 1), dtype=dtype)
+
+
+#: The fields every store has: not names of an extra column.
+_BUILT_IN = ("positions", "velocities", "weights", "alive", "ids")
 
 #: The integer view a row of each item size is gathered as (the bits, not the values).
 _GATHER_BITS = {8: np.int64, 4: np.int32}
@@ -62,6 +76,8 @@ class StoreSnapshot:
     ids: Array | None
     #: The id allocator's next id, so ids stay unique after a restore.
     next_id: int
+    #: The store's extra columns by name, ``(length,)`` each.
+    extra: dict[str, Array] = field(default_factory=dict)
 
     @property
     def length(self) -> int:
@@ -77,12 +93,31 @@ def _narrowest_key_dtype(num_keys: int) -> np.dtype:
     return np.dtype(np.int64)
 
 
+def _extra_names(names: Iterable[str]) -> tuple[str, ...]:
+    """Return the names of the extra columns as a tuple, or raise."""
+    if isinstance(names, str):
+        raise TypeError(f"extra is a sequence of names, got the string {names!r}")
+    checked = tuple(names)
+    for name in checked:
+        if not isinstance(name, str) or not name:
+            raise ValueError(
+                f"an extra column's name is a non-empty string, got {name!r}"
+            )
+        if name in _BUILT_IN:
+            raise ValueError(
+                f"extra column {name!r}: the store has a field of that name"
+            )
+    if len(set(checked)) != len(checked):
+        raise ValueError(f"extra column names must be unique, got {checked}")
+    return checked
+
+
 class ParticleStore:
     """Markers of one rank in component-major arrays of equal length.
 
     Storage is ``positions (ndim, capacity)``, ``velocities (nvel, capacity)``,
     ``weights (capacity,)``, ``alive (capacity,)`` (bool) and, with ``track_ids``,
-    ``ids (capacity,)`` (int64), allocated through ``cunumpy`` (NumPy or CuPy). The first ``length``
+    ``ids (capacity,)`` (int64), plus the ``extra`` columns, allocated through ``cunumpy`` (NumPy or CuPy). The first ``length``
     columns are in use (the high-water mark, alive and dead markers); the rest
     is spare capacity. A dead marker (``alive`` False) stays in storage until
     :meth:`compact` removes it, so kernels that walk ``[:, :length]`` keep
@@ -111,6 +146,10 @@ class ParticleStore:
         that every sort and migration carries. A run that never asks which
         marker is which can do without; :meth:`track_ids` changes it later. The
         same on every rank.
+    extra : sequence of str, optional
+        Names of extra scalar columns, one value of ``dtype`` per marker (see
+        :meth:`extra`), which follow their marker through every sort, compaction,
+        snapshot and migration. The same names in the same order on every rank.
 
     Examples
     --------
@@ -126,6 +165,11 @@ class ParticleStore:
         self._weights = xp.ones(capacity, dtype=self._dtype)
         self._alive = xp.zeros(capacity, dtype=bool)
         self._ids = xp.zeros(capacity, dtype=xp.int64) if self._tracks_ids else None
+        self._extra = (
+            xp.zeros((len(self._extra_names), capacity), dtype=self._dtype)
+            if self._extra_names
+            else None
+        )
 
     def __init__(
         self,
@@ -136,6 +180,7 @@ class ParticleStore:
         dtype: Any = xp.float64,
         id_allocator: IdAllocator | None = None,
         track_ids: bool = True,
+        extra: Iterable[str] = (),
     ) -> None:
         """Create an empty store."""
         if ndim < 1:
@@ -150,6 +195,7 @@ class ParticleStore:
         self._length = 0
         self._allocator = IdAllocator() if id_allocator is None else id_allocator
         self._tracks_ids = bool(track_ids)
+        self._extra_names = _extra_names(extra)
         self._allocate(int(capacity))
 
     # -- sizes and storage --------------------------------------------------
@@ -262,10 +308,73 @@ class ParticleStore:
             )
         return self._ids
 
+    @property
+    def extra_names(self) -> tuple[str, ...]:
+        """Return the names of the extra columns, in the order of their storage."""
+        return self._extra_names
+
+    def extra(self, name: str) -> Array:
+        """Return the whole storage of the extra column ``name``, ``(capacity,)``, not sliced.
+
+        A view, stale after :meth:`reserve` as the other fields; 0 in unused columns.
+
+        Parameters
+        ----------
+        name : str
+            One of ``extra_names``.
+
+        Returns
+        -------
+        array, shape (capacity,)
+            The values, in the store's dtype and on its device.
+
+        Raises
+        ------
+        KeyError
+            If the store has no such column.
+        """
+        if self._extra is None or name not in self._extra_names:
+            raise KeyError(
+                f"this store has no extra column {name!r} (it has "
+                f"{list(self._extra_names)}): name it in ParticleStore(extra=...)"
+            )
+        return self._extra[self._extra_names.index(name)]
+
+    def _checked_extra(
+        self, extra: Mapping[str, Array | float] | None, count: int
+    ) -> Array | None:
+        """Return the ``(num_extra, count)`` values of ``extra``, or raise.
+
+        Every column of the store needs its values: a marker without one would
+        silently carry a wrong one.
+        """
+        given = {} if extra is None else dict(extra)
+        unknown = sorted(set(given) - set(self._extra_names))
+        if unknown:
+            raise ValueError(
+                f"no extra column {unknown}; the store has {list(self._extra_names)}"
+            )
+        missing = [name for name in self._extra_names if name not in given]
+        if missing:
+            raise ValueError(f"the markers need values of the extra columns {missing}")
+        if self._extra is None:
+            return None
+        values = xp.empty((len(self._extra_names), count), dtype=self._dtype)
+        for row, name in enumerate(self._extra_names):
+            column = xp.asarray(given[name], dtype=self._dtype)
+            if column.ndim != 0 and column.shape != (count,):
+                raise ValueError(
+                    f"extra column {name!r} must have shape ({count},), got {column.shape}"
+                )
+            values[row] = column
+        return values
+
     def _marker_fields(self) -> tuple[Array, ...]:
         """Return the storage of what a marker carries: the fields without ``alive``."""
-        fields = (self._positions, self._velocities, self._weights)
-        return fields if self._ids is None else (*fields, self._ids)
+        fields: tuple[Array, ...] = (self._positions, self._velocities, self._weights)
+        if self._ids is not None:
+            fields = (*fields, self._ids)
+        return fields if self._extra is None else (*fields, self._extra)
 
     def _fields(self) -> tuple[Array, ...]:
         """Return all storage arrays the store holds."""
@@ -302,6 +411,7 @@ class ParticleStore:
         velocities: Array,
         weights: Array,
         ids: Array | None,
+        extra: Array | None = None,
     ) -> None:
         """Write already-validated alive marker data into existing ``rows``."""
         self._positions[:, rows] = positions
@@ -310,6 +420,8 @@ class ParticleStore:
         self._alive[rows] = True
         if self._ids is not None:
             self._ids[rows] = ids
+        if self._extra is not None:
+            self._extra[:, rows] = extra
 
     def _append_rows(
         self,
@@ -317,12 +429,13 @@ class ParticleStore:
         velocities: Array,
         weights: Array,
         ids: Array | None,
+        extra: Array | None = None,
     ) -> None:
         """Append already-validated rows without touching the id allocator."""
         count = int(positions.shape[1])
         self.reserve(self._length + count)
         rows = slice(self._length, self._length + count)
-        self._write_rows(rows, positions, velocities, weights, ids)
+        self._write_rows(rows, positions, velocities, weights, ids, extra)
         self._length += count
 
     # -- adding and removing --------------------------------------------------
@@ -342,6 +455,7 @@ class ParticleStore:
         velocities: Array,
         weights: Array | float | None = None,
         ids: Array | None = None,
+        extra: Mapping[str, Array | float] | None = None,
     ) -> Array | None:
         """Append alive markers; returns their ids.
 
@@ -356,6 +470,8 @@ class ParticleStore:
         ids : array of int, shape (n,), optional
             Ids to keep (arriving markers, a restored set). Default: new ids
             from the allocator. The allocator moves past given ids.
+        extra : mapping of str to array of shape (n,) or float, optional
+            The values of the store's extra columns, needed for every one of them.
 
         Returns
         -------
@@ -365,8 +481,8 @@ class ParticleStore:
         Raises
         ------
         ValueError
-            If a shape does not match, or ``ids`` are given to a store that keeps
-            none.
+            If a shape does not match, ``ids`` are given to a store that keeps
+            none, or ``extra`` does not name exactly the store's extra columns.
         """
         positions = xp.asarray(positions, dtype=self._dtype)
         velocities = xp.asarray(velocities, dtype=self._dtype)
@@ -390,13 +506,14 @@ class ParticleStore:
                 raise ValueError(
                     f"weights must have shape ({count},), got {weights.shape}"
                 )
+        extra_rows = self._checked_extra(extra, count)
         new_ids = None
         if ids is not None:
             new_ids = self._checked_ids(ids, count)
             self._allocator.advance_past(new_ids)
         elif self._tracks_ids:
             new_ids = self._allocator.allocate(count)
-        self._append_rows(positions, velocities, weights, new_ids)
+        self._append_rows(positions, velocities, weights, new_ids, extra_rows)
         return new_ids
 
     def replace_rows(
@@ -406,6 +523,7 @@ class ParticleStore:
         velocities: Array,
         weights: Array,
         ids: Array | None = None,
+        extra: Mapping[str, Array | float] | None = None,
     ) -> None:
         """Put other alive markers into the existing ``rows``, keeping their ``ids``.
 
@@ -426,6 +544,8 @@ class ParticleStore:
         ids : array of int, shape (n,), optional
             The markers' ids, kept; the allocator moves past them. Needed by a store
             that keeps ids, and refused by one that keeps none.
+        extra : mapping of str to array of shape (n,) or float, optional
+            The values of the store's extra columns, needed for every one of them.
 
         Raises
         ------
@@ -451,13 +571,14 @@ class ParticleStore:
                 f"replace_rows needs {count} rows with positions ({self._ndim}, n), "
                 f"velocities ({self._nvel}, n) and weights (n,)"
             )
+        extra_rows = self._checked_extra(extra, count)
         if count == 0:
             return
         if bool(xp.any((rows < 0) | (rows >= self._length))):
             raise ValueError(f"rows must be below length {self._length}")
         if ids is not None:
             self._allocator.advance_past(ids)
-        self._write_rows(rows, positions, velocities, weights, ids)
+        self._write_rows(rows, positions, velocities, weights, ids, extra_rows)
 
     def deactivate(self, mask: Array) -> None:
         """Mark markers as dead; ``mask`` is a bool array over ``[:length]``.
@@ -479,6 +600,8 @@ class ParticleStore:
         self._alive[start:stop] = False
         if self._ids is not None:
             self._ids[start:stop] = 0
+        if self._extra is not None:
+            self._extra[:, start:stop] = 0.0
 
     def remove(self, index: int) -> None:
         """Remove the marker at ``index`` (alive or dead), shifting the rest down."""
@@ -521,6 +644,7 @@ class ParticleStore:
                 self._velocities,
                 self._weights,
                 _NO_IDS if self._ids is None else self._ids,
+                _no_extra(self._dtype) if self._extra is None else self._extra,
                 self._alive,
                 int(start),
                 int(end),
@@ -704,6 +828,21 @@ class ParticleStore:
         """Return a copy of the ids of the alive markers, ``(n,)`` (see :attr:`ids`)."""
         return self.ids[: self._length][self._alive[: self._length]]
 
+    def active_extra(self, name: str) -> Array:
+        """Return a copy of the extra column ``name`` of the alive markers.
+
+        Parameters
+        ----------
+        name : str
+            One of ``extra_names``.
+
+        Returns
+        -------
+        array, shape (num_alive,)
+            The values, in storage order.
+        """
+        return self.extra(name)[: self._length][self._alive[: self._length]]
+
     def set_active_positions(self, positions: Array) -> None:
         """Set the positions of the alive markers from ``(ndim, num_alive)``."""
         self._positions[:, : self._length][:, self._alive[: self._length]] = positions
@@ -731,6 +870,7 @@ class ParticleStore:
             alive=self._alive[:end].copy(),
             ids=None if self._ids is None else self._ids[:end].copy(),
             next_id=self._allocator.next_id,
+            extra={name: self.extra(name)[:end].copy() for name in self._extra_names},
         )
 
     def restore(self, snapshot: StoreSnapshot) -> None:
@@ -738,13 +878,15 @@ class ParticleStore:
 
         Storage grows if needed (see :meth:`reserve`) and is never shrunk. Whether
         the store keeps ids stays as it is: ids of the snapshot it does not keep are
-        left out, and markers without ids get new ones where it keeps them.
+        left out, and markers without ids get new ones where it keeps them. The extra
+        columns must be the same: a snapshot with others raises :class:`ValueError`.
         """
         if (snapshot.ndim, snapshot.nvel) != (self._ndim, self._nvel):
             raise ValueError(
                 f"snapshot is for ndim={snapshot.ndim}, nvel={snapshot.nvel}, "
                 f"this store has ndim={self._ndim}, nvel={self._nvel}"
             )
+        extra = self._checked_extra(snapshot.extra, snapshot.length)
         with sp.region("mpiparticles.restore", tags=PROFILE_TAGS):
             end = snapshot.length
             self.reserve(end)
@@ -753,6 +895,8 @@ class ParticleStore:
             self._velocities[:, :end] = snapshot.velocities
             self._weights[:end] = snapshot.weights
             self._alive[:end] = snapshot.alive
+            if self._extra is not None:
+                self._extra[:, :end] = extra
             self._length = end
             if snapshot.ids is not None:
                 self._allocator.next_id = snapshot.next_id

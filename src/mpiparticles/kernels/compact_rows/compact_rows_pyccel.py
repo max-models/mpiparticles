@@ -16,6 +16,7 @@ def compact_rows(
     velocities: "S[:,:]",
     weights: "S[:]",
     ids: "int64[:]",
+    extra: "S[:,:]",
     alive: "bool[:]",
     start: int,
     stop: int,
@@ -25,7 +26,9 @@ def compact_rows(
 
     ``positions`` ``(ndim, capacity)``, ``velocities`` ``(nvel, capacity)``,
     ``weights`` and ``ids`` ``(capacity,)`` and ``alive`` ``(capacity,)`` are compacted
-    in place (``ids`` of another length: markers without them, left alone); ``out[0]`` is the number of columns kept (the first one is ``start``).
+    in place (``ids`` of another length: markers without them, left alone), and so are the rows of
+    ``extra`` ``(num_extra, capacity)`` (of another width: none). ``out[0]`` is the number of
+    columns kept (the first one is ``start``).
     Columns before ``start`` and from ``start + out[0]`` on are not cleared here (the
     caller clears them).
     """
@@ -58,4 +61,12 @@ def compact_rows(
                 if write != marker:
                     ids[write] = ids[marker]
                 write += 1
+    if extra.shape[1] == alive.shape[0]:
+        for row in range(extra.shape[0]):
+            write = start
+            for marker in range(start, stop):
+                if alive[marker]:
+                    if write != marker:
+                        extra[row, write] = extra[row, marker]
+                    write += 1
     out[0] = write - start
