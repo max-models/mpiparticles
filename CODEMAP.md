@@ -27,6 +27,7 @@ src/mpiparticles/
   push.py              boris_push (on a store), boris_velocity (on plain arrays)
   relativity.py        proper/coordinate velocity, Lorentz factor, kinetic energy
   guiding_centre.py    guiding_centre_step / guiding_centre_push, magnetic_moment
+  delta_f.py           maxwellian_log_f, loading_log_f, delta_weights: the control variate
   sampling.py          generators, Maxwellian and flux speeds, ImportanceSampling,
                        PositionBias, quiet_start (Hammersley)
   injection.py         MarkerSpecies and the timestep sources (plane, volume, surface, ...)
@@ -45,7 +46,7 @@ src/mpiparticles/
                        <name>_numpy.py, <name>_cuda.cu, <name>_metal.py
                        (boris_velocity, push_boris, relativistic_boris_velocity,
                         push_relativistic_boris, guiding_centre_rates,
-                        guiding_centre_velocity; counting_sort and gather_row have Pyccel and
+                        guiding_centre_velocity, delta_weights (no Metal); counting_sort and gather_row have Pyccel and
                         NumPy only)
   tests/               pytest suite, plus _mpi_job.py run under mpiexec
 tutorials/             Jupyter notebooks, converted into the docs
@@ -57,7 +58,7 @@ docs/                  Astro/Starlight site: guides (md), hero.py, live demo, to
 
 | Object | File | What it does | Key members |
 |---|---|---|---|
-| `ParticleStore` | `store.py` | Markers of one rank: `positions (ndim, cap)`, `velocities (nvel, cap)`, `weights`, `alive`, `ids` (int64; none with `track_ids=False`, until `track_ids()`). The first `length` columns are in use (alive and dead). | `add`, `deactivate`, `remove`, `clear`, `compact`, `compact_if_needed`, `reserve`, `sort_by_key`, `active_*`/`set_active_*`, `snapshot`/`restore`, `track_ids`, `as_marker_set` |
+| `ParticleStore` | `store.py` | Markers of one rank: `positions (ndim, cap)`, `velocities (nvel, cap)`, `weights`, `alive`, `ids` (int64; none with `track_ids=False`, until `track_ids()`), named `extra` columns. The first `length` columns are in use (alive and dead). | `add`, `deactivate`, `remove`, `clear`, `compact`, `compact_if_needed`, `reserve`, `sort_by_key`, `active_*`/`set_active_*`, `snapshot`/`restore`, `track_ids`, `as_marker_set` |
 | `StoreSnapshot` | `store.py` | Frozen copy of the first `length` columns and the id counter. | `length` |
 | `MarkerView` | `store.py` | Marker-major `(N, ndim)` transposed view of a compacted store; plasmacoll's `MarkerSet` protocol without importing plasmacoll. | `positions`, `velocities`, `weights`, `remove(mask)`, `add(...)` |
 | `IdAllocator` | `ids.py` | Rank `r` of `size` hands out `r, r+size, ...`; no communication. | `allocate`, `advance_past`, `next_id` (settable), `from_comm` |
@@ -72,6 +73,7 @@ docs/                  Astro/Starlight site: guides (md), hero.py, live demo, to
 | `boris_push`, `boris_velocity` | `push.py` | One Boris step of a store / of a plain `(3, N)` velocity array; scalar or per-marker `dt` and `q/m`; `relativistic=True` pushes proper velocities. | |
 | `lorentz_factor`, `proper_velocity`, `coordinate_velocity`, `kinetic_energy`, `SPEED_OF_LIGHT` | `relativity.py` | Conversions for the relativistic push. | |
 | `guiding_centre_step`, `guiding_centre_push`, `magnetic_moment` | `guiding_centre.py` | Drift-kinetic kick-drift step; fields given as a callable `fields(points) -> (E, B, grad_B, kappa)`. | |
+| `delta_weights`, `loading_log_f`, `maxwellian_log_f` | `delta_f.py` | Weights of `f - f0` for a Maxwellian `f0`: `w (1 - f0(v)/f_p)`, with `ln f_p` from the load in the store's extra column `log_f`. | |
 | `ImportanceSampling`, `PositionBias` | `sampling.py` | Draw from a sampling distribution `s` and weight by `f / s` (temperature ratio, drift, position bias). | `sample_maxwellian`, `sample_flux_speeds`, `sample_transverse`, `sample_positions`, `mean_bias` |
 | `maxwellian_velocities`, `flux_speeds`, `quiet_start`, `radical_inverse`, `as_generator` | `sampling.py` | Basic draws on a NumPy or CuPy generator; `as_generator` gives cunumpy's `random_streams` generators. | |
 | `MarkerSpecies` | `injection.py` | Charge, mass, marker weight, thermal speed, `ndim`, `nvel` of an emitted species. | `thermal_velocity_at` |
@@ -188,7 +190,7 @@ CuPy. Moments, densities and `gather_columns` return NumPy arrays on the host.
 - `test_kernels.py` compares the CUDA versions (run on the CPU through cunumpy's CUDA
   emulator) and the Metal versions (only on Apple silicon with MLX) against the CPU ones.
 - Coverage omits the Pyccel and Metal kernel files and the tests (`pyproject.toml`).
-- Tutorials (`tutorials/*.ipynb`): `moving_markers`, `moments_and_binning`,
+- Tutorials (`tutorials/*.ipynb`): `moving_markers`, `delta_f_markers`, `moments_and_binning`,
   `pushing_markers` (Boris and guiding centre), `relativistic_markers`, `loading_markers`;
   `index.ipynb` lists them. `make docs-notebooks` executes and converts them.
 - `examples/owner_map.py` is rendered by `docs/tools/examples.py` into "Full examples".

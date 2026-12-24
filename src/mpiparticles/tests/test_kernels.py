@@ -57,7 +57,8 @@ def _copies(args):
 
 
 def test_the_catalog_has_every_kernel():
-    assert set(KERNELS) == set(KERNEL_NAMES) == set(METAL_KERNEL_NAMES)
+    assert set(KERNELS) == set(KERNEL_NAMES)
+    assert set(KERNEL_NAMES) - set(METAL_KERNEL_NAMES) == {"delta_weights"}
     with pytest.raises(KeyError, match="no Metal version"):
         metal_kernel("push_nothing")
 
@@ -88,6 +89,23 @@ def test_the_cuda_push_kernel_agrees(ndim):
     emulate_cuda_kernel(_instance("push_boris", result), *result, n_threads=N)
     for i in (0, 1):
         np.testing.assert_allclose(result[i], expected[i], rtol=1e-13, atol=1e-13)
+
+
+@EMULATOR
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_the_cuda_delta_weights_kernel_agrees(dtype):
+    rng = np.random.default_rng(8)
+    weights = rng.uniform(0.5, 2.0, N)
+    weights[::7] = 0.0
+    arrays = [weights, rng.normal(size=(2, N)), rng.normal(-3.0, 1.0, N)]
+    background = [np.array([0.3, 0.0]), np.array([1.1, 0.8]), -2.0]
+    args = [a.astype(dtype) for a in arrays] + background + [np.zeros(N, dtype)]
+    expected = _copies(args)
+    KERNELS["delta_weights"].host_kernel.kernel.python(*expected)
+    result = _copies(args)
+    emulate_cuda_kernel(_instance("delta_weights", result), *result, n_threads=N)
+    assert np.all(result[-1][::7] == 0.0) and np.any(result[-1] != 0.0)
+    np.testing.assert_allclose(result[-1], expected[-1], rtol=10 * np.finfo(dtype).eps)
 
 
 @EMULATOR

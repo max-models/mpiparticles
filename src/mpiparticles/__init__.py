@@ -33,6 +33,7 @@ import scope_profiler as sp
 from mpiparticles._profiling import PROFILE_TAGS
 from mpiparticles.collective import gather_columns, global_count
 from mpiparticles.decomposition import BoxDecomposition, Decomposition
+from mpiparticles.delta_f import delta_weights, loading_log_f, maxwellian_log_f
 from mpiparticles.exchange import keep_owned, migrate, migrate_all
 from mpiparticles.guiding_centre import (
     guiding_centre_push,
@@ -87,14 +88,17 @@ __all__ = [
     "boris_push",
     "boris_velocity",
     "coordinate_velocity",
+    "delta_weights",
     "gather_columns",
     "global_count",
     "guiding_centre_push",
     "guiding_centre_step",
     "keep_owned",
     "kinetic_energy",
+    "loading_log_f",
     "lorentz_factor",
     "magnetic_moment",
+    "maxwellian_log_f",
     "migrate",
     "migrate_all",
     "invert_profile",

@@ -31,6 +31,7 @@ from plasma_params import (
 
 from mpiparticles._types import Array
 from mpiparticles.decomposition import Decomposition
+from mpiparticles.delta_f import loading_log_f
 from mpiparticles.sampling import quiet_start
 
 
@@ -107,12 +108,16 @@ class MarkerLoad:
     ids : array, shape (n,)
         The marker index in the whole configured load; stable when the load is split
         over ranks.
+    log_f : array, shape (n,), or None
+        ``ln f`` of the loaded distribution at each marker, when asked for: the value the
+        delta-f weights need (`mpiparticles.delta_f`).
     """
 
     positions: Array
     velocities: Array
     weights: Array
     ids: Array
+    log_f: Array | None = None
 
 
 def _generator(rng: Any, *, shared: bool) -> np.random.Generator:
@@ -149,6 +154,7 @@ def sample_species(
     decomposition: Decomposition | None = None,
     share: tuple[int, int] | None = None,
     periodic: Sequence[bool] | None = None,
+    log_f: bool = False,
 ) -> MarkerLoad:
     """Sample the markers of ``species`` at the start of a run.
 
@@ -184,6 +190,9 @@ def sample_species(
     periodic : sequence of bool, optional
         The periodic axes of a `UniformGrid` when the count is derived from
         ``particles_per_cell`` (``n`` cells on a periodic axis, ``n - 1`` bounded).
+    log_f : bool, optional
+        Also return ``ln f`` of the loaded distribution at each marker
+        (`mpiparticles.delta_f.loading_log_f`), with the mean density of the load.
 
     Returns
     -------
@@ -256,6 +265,7 @@ def sample_species(
             np.zeros((nvel, 0), dtype=float),
             np.zeros(0, dtype=float),
             np.zeros(0, dtype=np.int64),
+            np.zeros(0, dtype=float) if log_f else None,
         )
     if loading.quiet:
         positions, normals = quiet_start(
@@ -309,7 +319,18 @@ def sample_species(
             f"species {species.name!r}: needs a weight or number_density > 0"
         )
     weights = np.full(positions.shape[1], weight, dtype=float)
-    return MarkerLoad(positions, velocities, weights, ids)
+    values = None
+    if log_f:
+        values = loading_log_f(
+            loading,
+            positions,
+            velocities,
+            lower,
+            upper,
+            density=weight * count / volume,
+            thermal_speeds=species.thermal_speeds(nvel),
+        )
+    return MarkerLoad(positions, velocities, weights, ids, values)
 
 
 __all__ = ["MarkerLoad", "invert_profile", "sample_species"]
