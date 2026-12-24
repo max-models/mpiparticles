@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+
 import cunumpy as xp
 import numpy as np
 import pytest
@@ -1132,3 +1134,128 @@ def test_directed_constructor_checks(args, kwargs) -> None:
     options = {"rate": 1.0, "temperature_ev": 1.0, **kwargs}
     with pytest.raises(ValueError):
         DirectedSource(*args, **options)
+
+
+def _sources() -> dict:
+    """One source of every class, by name: a function of its seed."""
+    box = BoundingBox([0.0, 0.0], [1.0, 2.0])
+    x = np.linspace(0.0, 1.0, 5)
+    bias = PositionBias(points=[0.2, 0.8], values=[0.2, 1.0], axis=1)
+    sampling = ImportanceSampling(position_bias=bias)
+    absorbed = {"weight": 40.5}
+    surface = {"obj": _plasma_grid(), "domain_bounds": DOMAIN, "offset": 0.0}
+
+    def converting(seed):
+        source = SurfaceConversionSource(
+            surface["obj"], "ions", 0.5, domain_bounds=DOMAIN, offset=0.0, rng=seed
+        )
+        source.add_impacts(np.array([[0.0081] * 5, [0.001] * 5]), np.full(5, 2.3))
+        return source
+
+    current = 3.3 * constants.e
+    return {
+        "flux 1d": (1, lambda s: PlanarFluxInjector1D(0.0, current, rng=s)),
+        "flux 2d": (
+            2,
+            lambda s: PlanarFluxInjector2D(0.0, 0.0, 1.0, current, rng=s),
+        ),
+        "flux 2d, sampled": (
+            2,
+            lambda s: PlanarFluxInjector2D(
+                0.0, 0.0, 1.0, current, sampling=sampling, rng=s
+            ),
+        ),
+        "flux 3d": (
+            3,
+            lambda s: PlanarFluxInjector3D(0.0, 0.0, 1.0, 0.0, 1.0, current, rng=s),
+        ),
+        "volume": (2, lambda s: UniformVolumeSource(box, 3.3, rng=s)),
+        "volume, sampled": (
+            2,
+            lambda s: UniformVolumeSource(box, 3.3, sampling=sampling, rng=s),
+        ),
+        "profiled": (
+            2,
+            lambda s: ProfiledVolumeSource(box, 3.3, x, 1.0 + x, rng=s, pair_rng=s + 1),
+        ),
+        "charge balance": (
+            2,
+            lambda s: ChargeBalanceSource(
+                0.5, (0.0, 1.0), lambda: -absorbed["weight"] * constants.e, rng=s
+            ),
+        ),
+        "reemission": (
+            2,
+            lambda s: ReemissionSource(
+                0.5, lambda: absorbed["weight"], current, y_range=(0.0, 1.0), rng=s
+            ),
+        ),
+        "surface": (
+            2,
+            lambda s: SurfaceSource(
+                current_density=4000.0 * constants.e, rng=s, **surface
+            ),
+        ),
+        "conversion": (2, converting),
+        "directed": (
+            3,
+            lambda s: DirectedSource(
+                (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), rate=3.3, temperature_ev=1.0, rng=s
+            ),
+        ),
+    }
+
+
+def _values(value):
+    """The numbers of an attribute, to compare (None for another object)."""
+    if isinstance(value, (list, tuple)):
+        return [_values(entry) for entry in value]
+    if hasattr(value, "dtype"):
+        return _host(value).tolist()
+    return value if isinstance(value, (int, float, str)) else None
+
+
+@pytest.mark.parametrize("name", list(_sources()))
+def test_a_source_goes_on_from_its_state(name) -> None:
+    """A new source with the state emits what the first one would have emitted."""
+    ndim, build = _sources()[name]
+    species = MarkerSpecies(
+        charge=-constants.e,
+        mass=ELECTRON_MASS,
+        weight=1.0,
+        thermal_velocity=1.0e5,
+        ndim=ndim,
+        nvel=3,
+    )
+    source = build(4)
+    before = {k: _values(v) for k, v in vars(source).items()}
+    emitted = sum(source.emit(1.0, species)[2].size for _ in range(3))
+    assert emitted > 0
+    generators = [vars(source)[k] for k in vars(source) if k.endswith("_rng")]
+    assert {id(g) for g in generators} == {id(g) for g in source.generators}
+    # whatever emitting changed is in the state or a generator
+    for key, value in before.items():
+        if key in source.state() or key.endswith("_rng"):
+            continue
+        assert value == _values(vars(source)[key]), f"{key} is not in the state"
+    state = source.state()
+    other = build(9)
+    other.set_state(state)
+    for mine, theirs in zip(
+        other.generators, copy.deepcopy(source.generators), strict=True
+    ):
+        mine.bit_generator.state = theirs.bit_generator.state
+    for _ in range(3):
+        for a, b in zip(
+            source.emit(1.0, species), other.emit(1.0, species), strict=True
+        ):
+            assert np.array_equal(_host(a), _host(b))
+    states = [{k: _values(v) for k, v in s.state().items()} for s in (source, other)]
+    assert states[0] == states[1]
+
+
+def test_a_state_of_another_source_is_refused() -> None:
+    box = BoundingBox([0.0], [1.0])
+    volume = UniformVolumeSource(box, 1.0, rng=1)
+    with pytest.raises(ValueError, match="does not fit a UniformVolumeSource"):
+        volume.set_state(PlanarFluxInjector1D(0.0, 1.0, rng=1).state())
