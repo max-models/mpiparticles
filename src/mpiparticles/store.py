@@ -54,9 +54,19 @@ def _columns(array: Array, mask: Array) -> Array:
     """Return the marker columns where ``mask`` is True of a ``(ncomp, N)`` array.
 
     ``array[:, mask]`` comes back Fortran-ordered, which compiled kernels refuse;
-    ``compress`` gives a C-contiguous copy.
+    ``compress`` gives a C-contiguous copy. When every marker is alive a C-contiguous
+    copy is cheaper than ``compress``'s mask pass and gives the same result.
     """
+    if type(array) is np.ndarray and bool(mask.all()):
+        return array.copy()
     return xp.get_array_module(array).compress(mask, array, axis=1)
+
+
+def _alive(values: Array, mask: Array) -> Array:
+    """Return the alive entries of a 1-D column, copying all of it when none is dead."""
+    if type(values) is np.ndarray and bool(mask.all()):
+        return values.copy()
+    return values[mask]
 
 
 @dataclass(frozen=True)
@@ -869,11 +879,11 @@ class ParticleStore:
 
     def active_weights(self) -> Array:
         """Return a copy of the weights of the alive markers, ``(n,)``."""
-        return self._weights[: self._length][self._alive[: self._length]]
+        return _alive(self._weights[: self._length], self._alive[: self._length])
 
     def active_ids(self) -> Array:
         """Return a copy of the ids of the alive markers, ``(n,)`` (see :attr:`ids`)."""
-        return self.ids[: self._length][self._alive[: self._length]]
+        return _alive(self.ids[: self._length], self._alive[: self._length])
 
     def active_extra(self, name: str) -> Array:
         """Return a copy of the extra column ``name`` of the alive markers.
@@ -888,7 +898,7 @@ class ParticleStore:
         array, shape (num_alive,)
             The values, in storage order.
         """
-        return self.extra(name)[: self._length][self._alive[: self._length]]
+        return _alive(self.extra(name)[: self._length], self._alive[: self._length])
 
     def set_active_positions(self, positions: Array) -> None:
         """Set the positions of the alive markers from ``(ndim, num_alive)``."""

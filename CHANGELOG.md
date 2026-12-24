@@ -5,6 +5,13 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- `active_positions()`, `active_velocities()`, `active_weights()`, `active_ids()` and
+  `active_extra()` make one direct C-contiguous copy when every marker is alive instead of
+  calling `compress` with a boolean mask; with dead markers the mask path is unchanged and
+  every accessor still returns an independent copy.
+
 ### Added
 - `sort_rows` host kernel (C++, Pyccel and NumPy fallback): one call reorders every marker
   column (`positions`, `velocities`, `weights`, `ids` and all `extra` rows) in place by a

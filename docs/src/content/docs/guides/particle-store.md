@@ -77,7 +77,8 @@ capacity above twice the length gives storage back. Take the views again after a
 ## Alive markers
 
 `active_positions()`, `active_velocities()`, `active_weights()` and `active_ids()` return copies of
-the alive markers; `set_active_positions`, `set_active_velocities` and `set_active_weights` write
+the alive markers (a direct contiguous copy when all markers are alive, a boolean-mask copy when
+some are dead); `set_active_positions`, `set_active_velocities` and `set_active_weights` write
 them back.
 
 ## Checkpoints
