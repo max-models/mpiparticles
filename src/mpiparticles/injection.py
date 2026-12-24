@@ -1680,6 +1680,43 @@ def _tangent_frames(normals: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return first, np.cross(normals, first)
 
 
+def _above_axis(
+    starts: np.ndarray, ends: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return the parts of ``(x, r)`` segments above the axis, and the areas they sweep.
+
+    Every segment keeps its row. One that crosses ``r = 0`` is cut there; one on the axis
+    or below it, to round-off, sweeps no area.
+    """
+    starts, ends = starts.copy(), ends.copy()
+    length = float(np.hypot(*(ends - starts).T).sum())
+    r1, r2 = starts[:, 1], ends[:, 1]
+    # a radius of round-off is on the axis
+    tolerance = 1.0e-12 * max(np.abs(r1).max(), np.abs(r2).max(), length)
+    r1[np.abs(r1) < tolerance] = 0.0
+    r2[np.abs(r2) < tolerance] = 0.0
+    crossing = r1 * r2 < 0.0
+    cut = starts[crossing, 0] - r1[crossing] * (
+        ends[crossing, 0] - starts[crossing, 0]
+    ) / (r2[crossing] - r1[crossing])
+    from_below = r1[crossing] < 0.0
+    starts[crossing, 0] = np.where(from_below, cut, starts[crossing, 0])
+    ends[crossing, 0] = np.where(from_below, ends[crossing, 0], cut)
+    r1[crossing] = np.maximum(r1[crossing], 0.0)
+    r2[crossing] = np.maximum(r2[crossing], 0.0)
+    above = (r1 >= 0.0) & (r2 >= 0.0)
+    # a segment from r1 to r2 of length L sweeps the area pi (r1 + r2) L
+    areas = np.where(above, np.pi * (r1 + r2) * np.hypot(*(ends - starts).T), 0.0)
+    return starts, ends, areas
+
+
+def _reflect_at_axis(positions: np.ndarray, velocities: np.ndarray) -> None:
+    """Move markers ``(x, r)`` at ``r < 0`` to ``|r|`` in place, turning their ``v_r``."""
+    crossed = positions[1] < 0.0
+    positions[1, crossed] *= -1.0
+    velocities[1, crossed] *= -1.0
+
+
 @method(
     equations={
         "markers": r"N^n = \left\lfloor \frac{J\, L_\mathrm{segments}\,\Delta t}{e\, w} + r^{n-1} \right\rfloor",
@@ -1699,12 +1736,14 @@ class SurfaceSource(_CountedSource):
     outside the surface with a flux-weighted half-Maxwellian velocity along the outward
     normal and a Maxwellian tangential velocity, at ``temperature_ev`` (the species
     temperature when None). In cylindrical ``(x, r)`` coordinates (``cylindrical``) the
-    surface is one of revolution about the x axis. The surface of a 3-D object is
-    triangulated (`object_surface_triangles`) and its markers have two tangential
-    Maxwellian components; importance sampling is 2-D only.
+    surface is one of revolution about the x axis: only the part of the outline above
+    the axis emits, and a segment that crosses it (the end of a mirrored outline) is cut
+    there. The surface of a 3-D object is triangulated (`object_surface_triangles`) and
+    its markers have two tangential Maxwellian components; importance sampling is 2-D
+    only.
 
     ``select(midpoint, normal)`` filters the segments (or the triangles, by their
-    centroid). By default every segment emits
+    centroid), as whole segments also in ``(x, r)``. By default every segment emits
     except those on the boundary of ``domain_bounds`` (an object cut by a periodic or
     symmetry face continues on the other side, so that edge is not a real surface).
 
@@ -1805,6 +1844,15 @@ class SurfaceSource(_CountedSource):
         self._total_extent = float(areas.sum())
         self._cumulative = np.cumsum(areas) / self._total_extent
 
+    def _set_emitting(
+        self, starts: np.ndarray, ends: np.ndarray, extents: np.ndarray
+    ) -> None:
+        """Set the emitting part of every segment, and its length or swept area."""
+        self._from, self._to, self._extents = starts, ends, extents
+        self._total_extent = float(extents.sum())
+        cumulative = np.cumsum(extents)
+        self._cumulative = cumulative / cumulative[-1]
+
     def __init__(
         self,
         obj: object,
@@ -1867,8 +1915,8 @@ class SurfaceSource(_CountedSource):
         lengths = np.hypot(*(self._ends - self._starts).T)
         self._lengths = lengths
         self._total_length = float(lengths.sum())
-        self._cumulative = np.cumsum(lengths) / self._total_length
-        self._total_extent = self._total_length
+        # the emitting parts, which `cylindrical` cuts at the axis (one row per segment)
+        self._set_emitting(self._starts, self._ends, lengths)
 
     def _draw_points(self, num: int) -> np.ndarray:
         """Uniform emission points: rows ``x, y`` (and ``z``), then the element index."""
@@ -1889,15 +1937,14 @@ class SurfaceSource(_CountedSource):
         segment = np.searchsorted(self._cumulative, rng.random(num), side="right")
         segment = np.minimum(segment, self._starts.shape[0] - 1)
         along = rng.random(num)[:, None]
-        starts = self._starts[segment]
-        ends = self._ends[segment]
+        starts = self._from[segment]
+        ends = self._to[segment]
         if self._cylindrical:
             # points uniform over the swept area: density along the segment ~ r
             r1, r2 = starts[:, 1:2], ends[:, 1:2]
             radius = np.sqrt(r1**2 + along * (r2**2 - r1**2))
-            dr = r2 - r1
-            flat = np.abs(dr) < 1e-15 * np.maximum(np.abs(r1) + np.abs(r2), 1e-300)
-            along = np.where(flat, along, (radius - r1) / np.where(flat, 1.0, dr))
+            # (radius - r1) / (r2 - r1), without the division by zero of r1 = r2
+            along = along * (r1 + r2) / np.maximum(r1 + radius, 1e-300)
         points = (
             starts + along * (ends - starts) + self._offset * self._normals[segment]
         )
@@ -1920,17 +1967,14 @@ class SurfaceSource(_CountedSource):
             if value:
                 raise ValueError("a 3-D surface cannot be one of revolution")
             return
+        if value:
+            starts, ends, areas = _above_axis(self._starts, self._ends)
+            if not np.any(areas):
+                raise ValueError("no emitting surface above the axis (r > 0)")
+            self._set_emitting(starts, ends, areas)
+        else:
+            self._set_emitting(self._starts, self._ends, self._lengths)
         self._cylindrical = bool(value)
-        # a segment from r1 to r2 of length L sweeps the area pi (r1 + r2) L; the
-        # segments below the axis (the mirror half of an outline) emit nothing
-        above = (self._starts[:, 1] >= 0.0) & (self._ends[:, 1] >= 0.0)
-        extent = (
-            np.pi * (self._starts[:, 1] + self._ends[:, 1]) * self._lengths * above
-            if value
-            else self._lengths
-        )
-        self._total_extent = float(extent.sum())
-        self._cumulative = np.cumsum(extent) / self._total_extent
 
     @property
     def total_length(self) -> float:
@@ -1958,7 +2002,11 @@ class SurfaceSource(_CountedSource):
 
     @property
     def segments(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Return the selected segments: starts ``(s, 2)``, ends and outward normals."""
+        """Return the selected segments: starts ``(s, 2)``, ends and outward normals.
+
+        They are the whole segments of the outline, also in cylindrical coordinates,
+        where only their part above the axis emits.
+        """
         if self._ndim == 3:
             raise ValueError("a 3-D surface has triangles, not segments")
         return self._starts, self._ends, self._normals
@@ -2066,8 +2114,10 @@ class SurfaceSource(_CountedSource):
             )
             factors = factors * normal_factors * tangent_factors
         tangents = np.column_stack([-normals[:, 1], normals[:, 0]])
-        velocities = v_normal[:, None] * normals + v_tangent[:, None] * tangents
-        return positions, velocities.T, factors
+        velocities = (v_normal[:, None] * normals + v_tangent[:, None] * tangents).T
+        if self._cylindrical:
+            _reflect_at_axis(positions, velocities)
+        return positions, velocities, factors
 
     def emit(self, dt: float, species: MarkerSpecies) -> tuple[Array, Array, Array]:
         """Return one step's markers (see `_Source.emit`)."""
@@ -2191,6 +2241,8 @@ class SurfaceConversionSource(SurfaceSource):
     def nearest_surface(self, positions: Array) -> tuple[np.ndarray, np.ndarray]:
         """Return the nearest point ``(n, 2)`` on the selected segments, and its segment.
 
+        In cylindrical coordinates only the parts above the axis count.
+
         Parameters
         ----------
         positions : array, shape (2, n)
@@ -2202,13 +2254,14 @@ class SurfaceConversionSource(SurfaceSource):
             The nearest points ``(n, 2)`` and their segment indices.
         """
         points = np.asarray(xp.to_numpy(positions), dtype=float).T  # (n, 2)
-        starts, ends = self._starts, self._ends
+        starts, ends = self._from, self._to
         edge = ends - starts  # (s, 2)
         relative = points[:, None, :] - starts[None, :, :]  # (n, s, 2)
         length2 = np.maximum(np.sum(edge**2, axis=1), 1e-300)
         along = np.clip(np.sum(relative * edge[None], axis=2) / length2, 0.0, 1.0)
         nearest = starts[None] + along[..., None] * edge[None]  # (n, s, 2)
         distance = np.sum((points[:, None, :] - nearest) ** 2, axis=2)
+        distance[:, self._extents == 0.0] = np.inf  # on the axis or below it
         segment = np.argmin(distance, axis=1)
         return nearest[np.arange(points.shape[0]), segment], segment
 
@@ -2256,12 +2309,14 @@ class SurfaceConversionSource(SurfaceSource):
             impact_weights.size, size=num, p=impact_weights / impact_weights.sum()
         )
         normals = self._normals[segments[chosen]]
-        positions = points[chosen] + self._offset * normals
+        positions = (points[chosen] + self._offset * normals).T
         thermal_velocity = species.thermal_velocity_at(self._temperature_ev)
         v_normal = flux_speeds(rng, num, thermal_velocity)
         v_tangent = rng.normal(0.0, thermal_velocity, num)
         tangents = np.column_stack([-normals[:, 1], normals[:, 0]])
         velocities = (v_normal[:, None] * normals + v_tangent[:, None] * tangents).T
+        if self._cylindrical:
+            _reflect_at_axis(positions, velocities)
         if species.nvel > 2:
             extra = rng.normal(0.0, thermal_velocity, (species.nvel - 2, num))
             velocities = np.concatenate([velocities, extra], axis=0)
@@ -2269,7 +2324,7 @@ class SurfaceConversionSource(SurfaceSource):
         self.emitted_per_segment += weight * np.bincount(
             segments[chosen], minlength=self._starts.shape[0]
         )
-        return xp.asarray(positions.T), xp.asarray(velocities), xp.full(num, weight)
+        return xp.asarray(positions), xp.asarray(velocities), xp.full(num, weight)
 
 
 def _unit(vector: Sequence[float], name: str) -> np.ndarray:

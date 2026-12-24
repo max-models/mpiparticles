@@ -109,6 +109,11 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   2 ms against 4.4 ms for the radix argsort.
 
 ### Fixed
+- `SurfaceSource` in cylindrical `(x, r)` coordinates emits from the part above the axis of a segment that
+  crosses `r = 0`, such as the ends of a cylinder drawn as a mirrored polygon. They emitted nothing and were
+  missing from `total_area` and `rate`. `SurfaceConversionSource` leaves out the outline on and below the
+  axis, and a marker that `offset` puts across the axis is reflected there. An outline with nothing above
+  the axis is a `ValueError`.
 - The guiding-centre CUDA kernels compile on a GPU: `guiding_centre.cuh` included `math.h`, which
   NVRTC does not have.
 - Migrating a single float32 marker between ranks on a GPU no longer fails with

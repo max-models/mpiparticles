@@ -829,6 +829,192 @@ def test_cylindrical_surface_emits_rings_with_an_azimuthal_velocity() -> None:
         sampled.sample_weighted(4, 1.0)
 
 
+# a cylinder of radius R and length L, and a cone of the same size, drawn mirrored
+R, L = 0.5, 2.0
+CYLINDER = [(0.0, -R), (L, -R), (L, R), (0.0, R)]
+CONE = [(0.0, -R), (L, 0.0), (0.0, R)]
+CYLINDER_AREA = 2 * np.pi * R * L + 2 * np.pi * R**2
+CONE_AREA = np.pi * R * np.hypot(R, L) + np.pi * R**2
+
+
+def _revolved(vertices, **options) -> SurfaceSource:
+    source = SurfaceSource(Polygon(vertices=vertices), 1.0, **options)
+    source.cylindrical = True
+    return source
+
+
+@pytest.mark.parametrize("step", [1, -1], ids=["forwards", "backwards"])
+@pytest.mark.parametrize(
+    ("mirrored", "half", "area", "ends"),
+    [
+        (CYLINDER, [(0, 0), (L, 0), (L, R), (0, R)], CYLINDER_AREA, 2),
+        (CONE, [(0, 0), (L, 0), (0, R)], CONE_AREA, 1),
+    ],
+    ids=["cylinder", "cone"],
+)
+def test_the_ends_of_a_mirrored_polygon_emit(mirrored, half, area, ends, step) -> None:
+    source = _revolved(mirrored[::step], offset=0.0, rng=3)
+    assert source.total_area == pytest.approx(area, rel=1e-12)
+    assert source.rate == pytest.approx(area / constants.e, rel=1e-12)
+    assert _revolved(half[::step]).total_area == pytest.approx(area, rel=1e-12)
+    num = 40_000
+    (x, r), velocities = source.sample(num, 1.0)
+    assert np.all((r >= 0.0) & (r <= R))
+    # the side of the cone reaches x = 0 in one point only
+    on_end = (x == 0.0) | ((x == L) & (ends == 2))
+    share = ends * np.pi * R**2 / area
+    assert abs(on_end.mean() - share) < 4.0 * np.sqrt(share * (1.0 - share) / num)
+    # uniform over the disc: r^2 is uniform between 0 and R^2
+    r2 = r[on_end] ** 2
+    error = R**2 / np.sqrt(12.0 * r2.size)
+    assert abs(r2.mean() - 0.5 * R**2) < 4.0 * error
+    assert np.all(velocities[0, x == 0.0] < 0.0)
+
+
+def test_cylindrical_can_be_turned_off_again() -> None:
+    source = SurfaceSource(Polygon(vertices=CYLINDER), 1.0, offset=0.0, rng=1)
+    length = source.total_length
+    source.cylindrical = True
+    assert source.total_length == length == pytest.approx(2 * L + 4 * R)
+    # the segments stay whole
+    starts, ends, _ = source.segments
+    assert np.hypot(*(ends - starts).T).sum() == pytest.approx(length)
+    source.cylindrical = False
+    assert source.rate == pytest.approx(length / constants.e)
+    (_, y), _ = source.sample(4000, 1.0)
+    assert abs((y < 0.0).mean() - 0.5) < 4.0 * 0.5 / np.sqrt(4000)
+
+
+def test_an_edge_is_cut_where_it_crosses_the_axis() -> None:
+    # the end x = 0 from r = -R/2 to R, and the lower side from (0, -R/2) to (L, 0)
+    source = _revolved([(0.0, -R / 2), (L, 0.0), (L, R), (0.0, R)], offset=0.0, rng=2)
+    assert source.total_area == pytest.approx(CYLINDER_AREA, rel=1e-12)
+
+
+@pytest.mark.parametrize("step", [1, -1], ids=["upwards", "downwards"])
+def test_a_slanted_edge_is_cut_at_the_axis(step: int) -> None:
+    # the edge from (0, -R/2) to (0.3, R) crosses the axis at x = 0.1
+    triangle = Polygon(vertices=[(0.0, -R / 2), (0.3, R), (0.0, R)][::step])
+    options = {"select": lambda m, n: n[0] > 0.0, "offset": 0.0, "rng": 2}
+    source = SurfaceSource(triangle, 1.0, **options)
+    source.cylindrical = True
+    assert source.total_area == pytest.approx(np.pi * R * np.hypot(0.2, R), rel=1e-12)
+    (x, r), _ = source.sample(4000, 1.0)
+    np.testing.assert_allclose(x, 0.1 + 0.2 * r / R, atol=1e-14)
+    assert r.min() < 0.05 * R and r.max() > 0.95 * R
+    # the nearest point of the whole edge would be below the axis
+    products = SurfaceConversionSource(triangle, "ions", 1.0, **options)
+    products.cylindrical = True
+    points, _ = products.nearest_surface(np.array([[0.0], [0.0]]))
+    np.testing.assert_allclose(points, [[0.1, 0.0]], atol=1e-15)
+
+
+def test_an_inverted_mirrored_polygon_emits_inwards() -> None:
+    hollow = Polygon(vertices=CYLINDER, inverted=True)
+    source = SurfaceSource(hollow, 1.0, offset=0.0, rng=2)
+    source.cylindrical = True
+    assert source.total_area == pytest.approx(CYLINDER_AREA, rel=1e-12)
+    (x, _), velocities = source.sample(4000, 1.0)
+    assert np.all(velocities[0, x == 0.0] > 0.0)
+
+
+@pytest.mark.parametrize("top", [0.0, 1e-17, -1e-17, -0.1])
+def test_a_surface_without_a_part_above_the_axis_is_refused(top: float) -> None:
+    below = Polygon(vertices=[(0.0, -R), (L, -R), (L, top), (0.0, top)])
+    source = SurfaceSource(below, 1.0, rng=1)
+    rate = source.rate
+    with pytest.raises(ValueError, match="above the axis"):
+        source.cylindrical = True
+    # as it was before
+    assert not source.cylindrical and source.rate == rate
+    expected, _ = SurfaceSource(below, 1.0, rng=1).sample(100, 1.0)
+    np.testing.assert_array_equal(source.sample(100, 1.0)[0], expected)
+
+
+@pytest.mark.parametrize("tilt", [0.0, 1e-16, 1e-14, 1e-10])
+def test_a_nearly_flat_edge_emits_evenly_along_itself(tilt: float) -> None:
+    source = _revolved(
+        [(0.0, 0.0), (L, 0.0), (L, R + tilt), (0.0, R)],
+        select=lambda m, n: n[1] > 0.5,
+        offset=0.0,
+        rng=5,
+    )
+    (x, _), _ = source.sample(20_000, 1.0)
+    assert x.min() >= 0.0 and x.max() <= L
+    assert abs(x.mean() - L / 2) < 4.0 * L / np.sqrt(12.0 * x.size)
+    # not a few steps, which a quotient of two rounded differences would give
+    assert np.unique(x).size > 0.99 * x.size
+
+
+def test_an_edge_at_a_radius_of_round_off_is_on_the_axis() -> None:
+    # the only edge selected gives no radius to compare with, but it has a length
+    below = Polygon(vertices=[(0.0, -R), (L, -R), (L, 1e-17), (0.0, 1e-17)])
+    source = SurfaceSource(below, 1.0, select=lambda m, n: n[1] > 0.5)
+    with pytest.raises(ValueError, match="above the axis"):
+        source.cylindrical = True
+
+
+def test_a_marker_can_start_on_the_axis() -> None:
+    class Zeros:
+        random = staticmethod(np.zeros)
+
+    source = _revolved([(L, 0.0), (L, R), (0.0, R), (0.0, 0.0)], offset=0.0)
+    source._rng = Zeros()
+    np.testing.assert_array_equal(source._draw_points(2)[:2], [[L, L], [0.0, 0.0]])
+
+
+@pytest.mark.parametrize("conversion", [False, True])
+def test_a_marker_put_across_the_axis_is_reflected(conversion: bool) -> None:
+    # the wall of a thin hole faces the axis; `offset` is larger than its radius, so
+    # the marker lands in the hole on the other side
+    tube = Polygon(vertices=[(0.0, 0.01), (L, 0.01), (L, R), (0.0, R)])
+    options = {"select": lambda m, n: n[1] < -0.5, "offset": 0.015, "rng": 1}
+    species = Species(ndim=2, nvel=3)
+    if conversion:
+        source = SurfaceConversionSource(tube, "ions", 1.0, **options)
+        source.cylindrical = True
+        source.add_impacts(np.array([[1.0], [0.011]]), np.array([500.0]))
+    else:
+        source = SurfaceSource(
+            tube, 500.5 * constants.e / (0.02 * np.pi * L), **options
+        )
+        source.cylindrical = True
+    assert species.inject(source, 1.0) == 500
+    np.testing.assert_allclose(species.positions[1], 0.005)
+    # past the axis they fly outwards
+    assert np.all(species.velocities[1] > 0.0)
+
+
+def test_products_leave_the_end_of_a_mirrored_polygon() -> None:
+    source = SurfaceConversionSource(
+        Polygon(vertices=CYLINDER), "ions", 1.0, offset=0.0, rng=1
+    )
+    source.cylindrical = True
+    # just inside the end x = L, near the axis and farther out
+    impacts = np.array([[L - 1e-3, L - 1e-3], [1e-5, 0.3]])
+    points, segment = source.nearest_surface(impacts)
+    np.testing.assert_allclose(points, [[L, 1e-5], [L, 0.3]], atol=1e-15)
+    np.testing.assert_allclose(source.segments[2][segment], [[1.0, 0.0]] * 2)
+    source.add_impacts(impacts, np.array([100.0, 100.0]))
+    species = Species(ndim=2, nvel=3)
+    assert species.inject(source, 1.0) == 200
+    assert np.all(species.velocities[0] > 0.0)
+    assert source.emitted_per_segment.shape == (4,)
+    assert source.emitted_per_segment[segment[0]] == 200.0
+
+
+def test_no_product_leaves_from_the_axis_or_below_it() -> None:
+    drawn_from_axis = [(0.0, 0.0), (L, 0.0), (L, R), (0.0, R)]
+    # the lower side is nearer to the axis than the upper one
+    lopsided = [(0.0, -0.1), (L, -0.1), (L, R), (0.0, R)]
+    for vertices in (drawn_from_axis, lopsided):
+        source = SurfaceConversionSource(Polygon(vertices=vertices), "ions", 1.0)
+        source.cylindrical = True
+        points, segment = source.nearest_surface(np.array([[1.0], [0.01]]))
+        assert points[0, 1] == pytest.approx(R)
+        np.testing.assert_allclose(source.segments[2][segment[0]], [0.0, 1.0])
+
+
 def test_an_emitter_tip_emits_from_its_apex_cap_above_the_axis() -> None:
     from simgeometry import EmitterTip2D
 
