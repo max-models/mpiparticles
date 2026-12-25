@@ -1,5 +1,9 @@
 """Two-rank migration job on cunumpy's fake CuPy.
 
+With ``--staged`` the MPI buffers are staged through the host, as with an MPI
+that is not CUDA-aware, and the transfer checks are left out: that is how the job
+runs on a real GPU.
+
 Markers cross the split face, the periodic faces and the corners; some die
 before the migration and are flagged as leavers anyway. The leaver-flag path and
 the fallback owner test must move the same markers by id, and packing and
@@ -29,10 +33,13 @@ from mpiparticles import (
 
 COMM = MPI.COMM_WORLD
 RANK, SIZE = COMM.Get_rank(), COMM.Get_size()
-xp.mpi.set_mpi_cuda_aware(True)
+STAGED = "--staged" in sys.argv
+xp.mpi.set_mpi_cuda_aware(not STAGED)
 
 
 def check_transfers(transfers, label: str) -> None:
+    if STAGED:  # staging copies the marker data to the host by design
+        return
     large = [
         e
         for e in transfers.events
@@ -126,6 +133,7 @@ def main() -> None:
         sent2, received2 = migrate(fallback, deco)
     check_transfers(transfers, f"owner-test-{ndim}d")
     assert (sent, received) == (sent2, received2)
+    assert xp.is_gpu(flagged.positions)
     check_owned(flagged, deco)
     check_owned(fallback, deco)
     rows = gather(flagged)
