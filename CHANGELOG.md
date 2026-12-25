@@ -26,6 +26,10 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `add(..., extra={...})`).
 - Delta-f (control-variate) weights for a Maxwellian background: `delta_weights` (a compiled
   kernel), `loading_log_f` and `maxwellian_log_f`, and `sample_species(..., log_f=True)`.
+- `CosineProfile`: cosine profiles of the density and the temperature of the delta-f background
+  (`delta_weights` and `maxwellian_log_f` with `positions=` and `profile=`, the kernel
+  `delta_weights_profile`). `sample_species` and `loading_log_f` take the
+  `temperature_perturbations` of an `InitialLoading`.
 - `UniformVolumeSource` takes `pair_rng`, as `ProfiledVolumeSource` does: electron and ion sources with
   position generators seeded alike create their markers at the same points.
 - The sources have `state()`, `set_state(state)` and `generators`: the counters and remainders

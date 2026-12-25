@@ -27,6 +27,7 @@ KERNEL_NAMES = (
     "guiding_centre_rates",
     "guiding_centre_velocity",
     "delta_weights",
+    "delta_weights_profile",
 )
 
 _PACKAGE = __name__.rpartition(".")[0]
@@ -40,7 +41,9 @@ KERNELS = xp.kernels.KernelCatalog(
 )
 
 #: The kernels with a Metal version (``<name>/<name>_metal.py``): the pushes.
-METAL_KERNEL_NAMES = tuple(name for name in KERNEL_NAMES if name != "delta_weights")
+METAL_KERNEL_NAMES = tuple(
+    name for name in KERNEL_NAMES if not name.startswith("delta_weights")
+)
 
 
 def metal_kernel(name: str) -> Callable[..., None]:
