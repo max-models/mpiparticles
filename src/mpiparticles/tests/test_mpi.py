@@ -58,6 +58,27 @@ def test_sort_job_keeps_columns_aligned(size):
 
 
 @pytest.mark.parametrize("size", [2, 3, 4])
+def test_only_leavers_travel_in_the_exchange(size):
+    result = run(size, "traffic")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"OK size={size} traffic" in result.stdout
+
+
+@pytest.mark.parametrize("size", [2, 3, 4])
+def test_more_ranks_than_markers_and_empty_stores(size):
+    result = run(size, "few")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"OK size={size} few" in result.stdout
+
+
+@pytest.mark.parametrize("size", [2, 3, 4])
+def test_3d_markers_cross_faces_and_corners(size):
+    result = run(size, "three-d")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"OK size={size} three-d" in result.stdout
+
+
+@pytest.mark.parametrize("size", [2, 3, 4])
 def test_bad_dtype_job(size):
     result = run(size, "bad-dtype")
     assert result.returncode == 0, result.stdout + result.stderr
