@@ -649,6 +649,7 @@ def test_active_accessors_copy_when_every_marker_is_alive():
     assert store.ids[0] == 0
 
 
+@pytest.mark.skipif(xp.get_backend() == "cupy", reason="the pool holds host buffers")
 def test_large_active_copies_reuse_collected_buffers_only():
     store = filled_store(1, ndim=2, nvel=2)
     n = 5000

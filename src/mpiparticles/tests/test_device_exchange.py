@@ -1,4 +1,4 @@
-"""Migration on the device (cunumpy's fake CuPy) under two MPI ranks."""
+"""Migration on the device (cunumpy's fake CuPy, or a GPU) under two MPI ranks."""
 
 from __future__ import annotations
 
@@ -20,16 +20,21 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def run(ndim: int):
+def run(ndim: int, *, gpu: bool = False):
+    """The job on fake CuPy, or on the GPU with host-staged MPI buffers."""
     command = mpiexec(2)
     command += [sys.executable, "-X", "faulthandler", str(JOB), str(ndim)]
+    command += ["--staged"] if gpu else []
     path = os.pathsep.join(filter(None, [SRC, os.environ.get("PYTHONPATH")]))
     env = {
         key: value
         for key, value in os.environ.items()
         if not key.startswith(("OMPI_", "PMI_", "PMIX_"))
     }
-    env.update(CUNUMPY_FAKE_CUPY="1", CUNUMPY_BACKEND="cupy", OMP_NUM_THREADS="1")
+    env.update(CUNUMPY_BACKEND="cupy", OMP_NUM_THREADS="1")
+    env.pop("CUNUMPY_FAKE_CUPY", None)
+    if not gpu:
+        env["CUNUMPY_FAKE_CUPY"] = "1"
     env["PYTHONPATH"] = path
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         env.update(OMPI_ALLOW_RUN_AS_ROOT="1", OMPI_ALLOW_RUN_AS_ROOT_CONFIRM="1")
@@ -41,6 +46,25 @@ def run(ndim: int):
 @pytest.mark.parametrize("ndim", [2, 3])
 def test_markers_cross_faces_and_corners_on_the_device(ndim: int) -> None:
     result = run(ndim)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"DEVICE_EXCHANGE_OK ndim={ndim}" in result.stdout
+
+
+def has_gpu() -> bool:
+    """Whether a real CuPy sees a GPU, asked in a process without the fake."""
+    env = {k: v for k, v in os.environ.items() if k != "CUNUMPY_FAKE_CUPY"}
+    code = "import cupy, sys; sys.exit(cupy.cuda.runtime.getDeviceCount() < 1)"
+    probe = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, check=False, env=env
+    )
+    return probe.returncode == 0
+
+
+@pytest.mark.parametrize("ndim", [2, 3])
+def test_markers_cross_between_ranks_on_a_gpu(ndim: int) -> None:
+    if not has_gpu():
+        pytest.skip("needs CuPy and a GPU")
+    result = run(ndim, gpu=True)
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"DEVICE_EXCHANGE_OK ndim={ndim}" in result.stdout
 
