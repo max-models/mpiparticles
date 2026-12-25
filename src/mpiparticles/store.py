@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import math
+import weakref
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 import cunumpy as xp
 import numpy as np
@@ -50,13 +51,85 @@ _BUILT_IN = ("positions", "velocities", "weights", "alive", "ids")
 _GATHER_BITS = {8: np.int64, 4: np.int32}
 
 
-def _columns(array: Array, mask: Array) -> Array:
+#: Host copies at or above this size reuse a buffer that a collected copy returned.
+_COPY_POOL_MIN_BYTES = 1 << 16
+#: Buffers are rounded up to this many bytes, so a marker count that shifts by a few
+#: markers between migrations still uses the same buffer.
+_COPY_POOL_ALIGN = 1 << 20
+#: Most host copy buffers kept for reuse (at most two of each size).
+_COPY_POOL_MAX = 4
+
+
+class _HostCopies:
+    """Reusable host buffers for large active-column copies.
+
+    A returned array owns its buffer until the array (and every view of it) is
+    collected; the buffer then returns here, so repeated calls do not map and
+    fault fresh memory. At most two buffers of each of four rounded-up sizes are
+    kept. Every returned array stays independent of the store and of every other
+    array still in use.
+    """
+
+    def __init__(self) -> None:
+        """Keep no buffers yet."""
+        self._free: dict[int, list[bytearray]] = {}
+
+    def _release(self, size: int, buffer: bytearray) -> None:
+        """Take a buffer back after every view of the array holding it is gone."""
+        buffers = self._free.setdefault(size, [])
+        if len(buffers) < 2 and sum(map(len, self._free.values())) < _COPY_POOL_MAX:
+            buffers.append(buffer)
+
+    def copy(self, array: np.ndarray) -> np.ndarray:
+        """Return a C-contiguous copy of a host ``array``."""
+        nbytes = int(array.nbytes)
+        if nbytes < _COPY_POOL_MIN_BYTES:
+            return np.array(array, copy=True, order="C")
+        size = -(-nbytes // _COPY_POOL_ALIGN) * _COPY_POOL_ALIGN
+        buffers = self._free.get(size)
+        if buffers:
+            buffer = buffers.pop()
+            if not buffers:
+                del self._free[size]
+        else:
+            buffer = bytearray(size)
+        view = memoryview(buffer)
+        count = int(array.size)
+        result = np.frombuffer(view, dtype=array.dtype, count=count).reshape(
+            array.shape
+        )
+        np.copyto(result, array)
+        holder: Any = result
+        while getattr(holder, "base", None) is not None:
+            holder = holder.base
+        while True:
+            try:
+                weakref.finalize(holder, self._release, size, buffer)
+                break
+            except TypeError:
+                holder = getattr(holder, "base", None)
+                if holder is None:
+                    raise
+        return result
+
+
+def _columns(array: Array, mask: Array, copies: _HostCopies | None = None) -> Array:
     """Return the marker columns where ``mask`` is True of a ``(ncomp, N)`` array.
 
     ``array[:, mask]`` comes back Fortran-ordered, which compiled kernels refuse;
-    ``compress`` gives a C-contiguous copy.
+    ``compress`` gives a C-contiguous copy. When every marker is alive a C-contiguous
+    copy is cheaper than ``compress``'s mask pass and gives the same result.
     """
+    if type(array) is np.ndarray and bool(mask.all()):
+        return array.copy() if copies is None else copies.copy(array)
     return xp.get_array_module(array).compress(mask, array, axis=1)
+
+
+def _alive(values: Array, mask: Array, copies: _HostCopies | None = None) -> Array:
+    """Return the alive entries of a 1-D column, copying all of it when none is dead."""
+    if type(values) is np.ndarray and bool(mask.all()):
+        return values.copy() if copies is None else copies.copy(values)
+    return values[mask]
 
 
 @dataclass(frozen=True)
@@ -197,6 +270,7 @@ class ParticleStore:
         self._allocator = IdAllocator() if id_allocator is None else id_allocator
         self._tracks_ids = bool(track_ids)
         self._extra_names = _extra_names(extra)
+        self._host_copies = _HostCopies()
         self._allocate(int(capacity))
 
     # -- sizes and storage --------------------------------------------------
@@ -639,6 +713,11 @@ class ParticleStore:
         if end <= start:
             return
         if type(self._positions) is np.ndarray:
+            # Load the kernel even when there is nothing to move, so a later first
+            # compaction does not pay for its load.
+            cast(Any, COMPACT_ROWS.host_kernel.kernel).selected()
+            if bool(self._alive[start:end].all()):
+                return
             out = np.empty(1, dtype=np.int64)
             COMPACT_ROWS(
                 self._positions,
@@ -854,21 +933,33 @@ class ParticleStore:
 
     def active_positions(self) -> Array:
         """Return a copy of the positions of the alive markers, ``(ndim, n)``."""
-        return _columns(self._positions[:, : self._length], self._alive[: self._length])
+        return _columns(
+            self._positions[:, : self._length],
+            self._alive[: self._length],
+            self._host_copies,
+        )
 
     def active_velocities(self) -> Array:
         """Return a copy of the velocities of the alive markers, ``(nvel, n)``."""
         return _columns(
-            self._velocities[:, : self._length], self._alive[: self._length]
+            self._velocities[:, : self._length],
+            self._alive[: self._length],
+            self._host_copies,
         )
 
     def active_weights(self) -> Array:
         """Return a copy of the weights of the alive markers, ``(n,)``."""
-        return self._weights[: self._length][self._alive[: self._length]]
+        return _alive(
+            self._weights[: self._length],
+            self._alive[: self._length],
+            self._host_copies,
+        )
 
     def active_ids(self) -> Array:
         """Return a copy of the ids of the alive markers, ``(n,)`` (see :attr:`ids`)."""
-        return self.ids[: self._length][self._alive[: self._length]]
+        return _alive(
+            self.ids[: self._length], self._alive[: self._length], self._host_copies
+        )
 
     def active_extra(self, name: str) -> Array:
         """Return a copy of the extra column ``name`` of the alive markers.
@@ -883,7 +974,11 @@ class ParticleStore:
         array, shape (num_alive,)
             The values, in storage order.
         """
-        return self.extra(name)[: self._length][self._alive[: self._length]]
+        return _alive(
+            self.extra(name)[: self._length],
+            self._alive[: self._length],
+            self._host_copies,
+        )
 
     def set_active_positions(self, positions: Array) -> None:
         """Set the positions of the alive markers from ``(ndim, num_alive)``."""

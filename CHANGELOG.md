@@ -5,6 +5,16 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- `active_positions()`, `active_velocities()`, `active_weights()`, `active_ids()` and
+  `active_extra()` make one direct C-contiguous copy when every marker is alive instead of
+  calling `compress` with a boolean mask; with dead markers the mask path is unchanged and
+  every accessor still returns an independent copy. Large host copies (at least 64 KiB)
+  round their buffer up to 1 MiB and keep at most four collected buffers (two per size) for
+  reuse, so repeated accessor calls avoid mapping and faulting fresh pages; a buffer is only
+  reused once every array and base view of it has been collected.
+
 ### Added
 - `sort_rows` host kernel (C++, Pyccel and NumPy fallback): one call reorders every marker
   column (`positions`, `velocities`, `weights`, `ids` and all `extra` rows) in place by a
@@ -37,9 +47,13 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and `guiding_centre_push` keep float32 positions and velocities in place, converting only
   the fields at the markers to the markers' dtype; picnic's `GuidingCentrePush` keeps
   float32 stores without a float64 copy.
-- `compact_rows` host kernel (Pyccel, NumPy fallback): `ParticleStore.compact` moves the alive
-  columns of each field in place, one row at a time, instead of `compact_by_mask`'s
-  temporary arrays; 14.6 against 49.5 ms for 1.8M markers on one core.
+- `compact_rows` host kernel (C++, Pyccel, NumPy fallback): `ParticleStore.compact` moves the
+  alive columns of each field in place, one row at a time, instead of `compact_by_mask`'s
+  temporary arrays; it returns at once when every row is alive (the C++ kernel loads once),
+  and only the runs of dead rows are moved; 14.6 against 49.5 ms for 1.8M markers on one core.
+- `migrate` packs the leavers' positions first and looks their owners up from those packed
+  rows; on one rank it runs the decomposition's `owned_mask` check too (keeping the single-rank
+  cost comparable) and makes no MPI call. A host `compact` skips the kernel when no row is dead.
 - `migrate(..., leavers=...)` and `migrate_all(..., leavers=...)`: a leaver mask from the push
   kernels takes the rows to send directly (`mpiparticles.migrate.flagged`), without testing
   every marker with `owned_mask`; dead markers are never sent, whatever the mask says.

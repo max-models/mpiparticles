@@ -264,3 +264,57 @@ def test_migrate_all_refuses_stores_of_different_dimensions():
     deco = SimpleNamespace(size=2)
     with pytest.raises(ValueError, match="same ndim"):
         migrate_all([make_store(2), ParticleStore(2, 2)], deco)
+
+
+def test_migrate_on_one_rank_keeps_every_marker_and_its_columns():
+    store = make_store(4)
+    values = [
+        host(a)[..., :4].copy()
+        for a in (store.positions, store.velocities, store.weights, store.ids)
+    ]
+    deco = BoxDecomposition(None, [0.0], [10.0], [1])
+    assert migrate(store, deco) == (0, 0)
+    assert (store.length, store.num_alive) == (4, 4)
+    for old, new in zip(
+        values,
+        (store.positions, store.velocities, store.weights, store.ids),
+        strict=True,
+    ):
+        assert np.array_equal(host(new)[..., :4], old)
+    empty = ParticleStore(1, 1, id_allocator=IdAllocator(0, 1))
+    assert migrate(empty, deco) == (0, 0)
+    assert empty.length == 0
+
+
+def test_a_stale_leaver_mask_is_trusted_and_keeps_the_markers():
+    store = make_store(4)
+    before = host(store.positions[:, :4]).copy()
+    ids = row_ids(store).copy()
+    deco = BoxDecomposition(None, [0.0], [10.0], [1])
+    # a valid mask on one rank is accepted, sends nothing and leaves every row alone
+    mask = xp.asarray(np.array([True, True, False, True]))
+    assert migrate(store, deco, leavers=mask) == (0, 0)
+    assert np.array_equal(row_ids(store), ids)
+    assert np.array_equal(host(store.positions[:, :4]), before)
+
+
+def test_a_strided_leaver_mask_is_read_without_copying():
+    store = make_store(4)
+    base = np.zeros(8, dtype=bool)
+    base[2::4] = True
+    mask = base[::2]  # non-contiguous view, length 4, [False, True, False, True]
+    assert not mask.flags.c_contiguous
+    assert host(_flagged(store, xp.asarray(mask))).tolist() == [1, 3]
+
+
+def test_migration_reads_non_contiguous_store_slices():
+    store = ParticleStore(2, 2, capacity=16, id_allocator=IdAllocator(0, 2))
+    positions = np.array([[0.0, 1.0, 2.0, 3.0], [0.5, 1.5, 2.5, 3.5]])
+    store.add(xp.asarray(positions), xp.zeros((2, 4)), xp.ones(4))
+    assert not store.positions[:, :4].flags.c_contiguous
+    before = host(store.positions[:, :4]).copy()
+    ids = row_ids(store).copy()
+    deco = BoxDecomposition(None, [0.0, 0.0], [10.0, 10.0], [1, 1])
+    assert migrate(store, deco) == (0, 0)
+    assert np.array_equal(host(store.positions[:, :4]), before)
+    assert np.array_equal(row_ids(store), ids)

@@ -796,3 +796,67 @@ def test_sort_rows_openmp_threads_agree(dtype, tmp_path):
     for other in outputs[1:]:
         for name in outputs[0]:
             assert np.array_equal(other[name], outputs[0][name]), name
+
+
+@pytest.mark.parametrize("implementation", ["cpp", "pyccel", "numpy"])
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+@pytest.mark.parametrize("columns", ["all", "sentinels"])
+def test_compact_rows_keeps_alive_order(implementation, dtype, columns):
+    from mpiparticles.kernels.compact_rows import kernel
+
+    host = kernel.host_kernel.kernel
+    if not host.available(implementation):
+        pytest.skip(f"no {implementation} version: {host.errors.get(implementation)}")
+    rng = np.random.default_rng(11)
+    capacity, start, stop = 80, 5, 60
+    positions = rng.random((2, capacity)).astype(dtype)
+    velocities = rng.random((3, capacity)).astype(dtype)
+    weights = rng.random(capacity).astype(dtype)
+    alive = rng.random(capacity) > 0.25
+    if columns == "all":
+        ids = np.arange(capacity, dtype=np.int64) * 3 + 7
+        extra = rng.random((2, capacity)).astype(dtype)
+    else:
+        ids = np.array([9], dtype=np.int64)
+        extra = np.full((1, 1), 2.0, dtype=dtype)
+    expected = int(alive[start:stop].sum())
+    before = (
+        positions.copy(),
+        velocities.copy(),
+        weights.copy(),
+        ids.copy(),
+        extra.copy(),
+    )
+    out = np.full(1, -1, dtype=np.int64)
+    host.get(implementation)(
+        positions, velocities, weights, ids, extra, alive, start, stop, out
+    )
+    assert int(out[0]) == expected
+    keep = np.flatnonzero(alive[start:stop]) + start
+    np.testing.assert_array_equal(
+        positions[:, start : start + expected], before[0][:, keep]
+    )
+    np.testing.assert_array_equal(
+        velocities[:, start : start + expected], before[1][:, keep]
+    )
+    np.testing.assert_array_equal(weights[start : start + expected], before[2][keep])
+    if columns == "all":
+        np.testing.assert_array_equal(ids[start : start + expected], before[3][keep])
+        np.testing.assert_array_equal(
+            extra[:, start : start + expected], before[4][:, keep]
+        )
+    else:
+        np.testing.assert_array_equal(ids, before[3])
+        np.testing.assert_array_equal(extra, before[4])
+    np.testing.assert_array_equal(positions[:, :start], before[0][:, :start])
+    np.testing.assert_array_equal(weights[:start], before[2][:start])
+
+
+def test_compact_rows_uses_the_compiled_cpp_version():
+    from cunumpy.kernel_testing import emulation_compiler
+
+    from mpiparticles.kernels.compact_rows import kernel
+
+    if emulation_compiler() is None:
+        pytest.skip("no C++ compiler")
+    assert kernel.host_kernel.kernel.selected() == "cpp"

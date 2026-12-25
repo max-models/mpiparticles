@@ -25,7 +25,11 @@ def _leavers(
     if end <= start:
         return xp.zeros(0, dtype=xp.int64)
     owned = decomposition.owned_mask(store.positions[:, start:end])
-    leaving = xp.nonzero(store.alive[start:end] & ~owned)[0]
+    alive = store.alive[start:end]
+    if type(store._positions) is np.ndarray and bool(alive.all()):
+        leaving = xp.nonzero(~owned)[0]
+    else:
+        leaving = xp.nonzero(alive & ~owned)[0]
     return leaving + start if start else leaving
 
 
@@ -86,9 +90,7 @@ def _place_arrivals(
             None if arrived_extra is None else arrived_extra[:, :filled],
         )
     if count > filled:
-        mask = xp.zeros(store.length, dtype=bool)
-        mask[leaving[filled:]] = True
-        store.deactivate(mask)
+        store._alive[leaving[filled:]] = False
     if received > filled:
         extra = columns[:, filled:]
         store._append_rows(
@@ -244,7 +246,7 @@ def _migrate(
     # the dtype is checked with or without ids
     id_width = _id_width(dtype)
     with_ids = any(s.tracks_ids for s in stores)
-    if decomposition.size == 1:
+    if decomposition.size == 1 and leavers is not None:
         if mask_problem is not None:
             raise ValueError(mask_problem)
         return [(0, 0)] * len(stores)
@@ -270,9 +272,6 @@ def _migrate(
         if not leaving.size:
             continue
         end = start + int(leaving.size)
-        destinations[start:end] = xp.asarray(
-            decomposition.owners(store.positions[:, leaving]), dtype=xp.int64
-        )
         _pack_into(
             columns,
             start,
@@ -282,6 +281,10 @@ def _migrate(
             float(index) if tagged else None,
             store.ids if store.tracks_ids else None,
             num_extra,
+        )
+        # the leavers' packed positions seed the owner lookup, without a second gather
+        destinations[start:end] = xp.asarray(
+            decomposition.owners(columns[:ndim, start:end]), dtype=xp.int64
         )
         start = end
     packed = columns.T if total_markers else xp.zeros((0, width), dtype=dtype)

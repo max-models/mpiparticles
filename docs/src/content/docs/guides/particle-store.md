@@ -51,7 +51,8 @@ with the same columns. A store without extra columns stores and sends nothing mo
 
 `deactivate(mask)` marks columns dead (`mask` covers `[:length]`); they keep their data and stay
 in storage, so loops over `[:length]` keep working. `compact()` moves the alive markers to the front
-in their original order. `compact_if_needed(max_dead_fraction=0.25)` compacts once the dead fraction
+in their original order in one compiled C++ `compact_rows` call (and returns at once when none is
+dead). `compact_if_needed(max_dead_fraction=0.25)` compacts once the dead fraction
 exceeds the limit and returns whether it did. The store never compacts by itself, so the caller
 decides when views may move. `remove(index)` removes one column and `clear()` empties the store.
 
@@ -76,7 +77,10 @@ capacity above twice the length gives storage back. Take the views again after a
 ## Alive markers
 
 `active_positions()`, `active_velocities()`, `active_weights()` and `active_ids()` return copies of
-the alive markers; `set_active_positions`, `set_active_velocities` and `set_active_weights` write
+the alive markers (a direct contiguous copy when all markers are alive, a boolean-mask copy when
+some are dead). Large host copies reuse a 1 MiB-rounded buffer once every view of an earlier copy
+is gone (at most four kept), so repeated calls avoid fresh page faults while each returned array
+stays independent; `set_active_positions`, `set_active_velocities` and `set_active_weights` write
 them back.
 
 ## Checkpoints

@@ -4,7 +4,7 @@ import cunumpy as xp
 import numpy as np
 import pytest
 
-from mpiparticles import ParticleStore
+from mpiparticles import BoxDecomposition, ParticleStore, migrate
 
 
 def host(array):
@@ -48,8 +48,9 @@ def test_values_follow_their_markers_through_mixed_operations(dtype, track_ids):
     expected = set(range(1, 41))
     snapshot, saved = store.snapshot(), set(expected)
     first = 1000.0
-    for step in range(30):
-        kind = step % 6
+    deco = BoxDecomposition(None, [0.0], [10.0], [1])
+    for step in range(35):
+        kind = step % 7
         length = store.length
         if kind == 0:
             add(store, 9, first)
@@ -80,10 +81,15 @@ def test_values_follow_their_markers_through_mixed_operations(dtype, track_ids):
             first += 4
         elif kind == 4:
             store.sort_by_key(xp.asarray(rng.random(length)))
-        else:
+        elif kind == 5:
             store.deactivate(xp.asarray(np.arange(length) == 2))
             expected.discard(float(host(store.weights)[2]))
             store.compact()
+        else:
+            # a one-rank leaver mask is accepted and leaves the store unchanged
+            mask = np.zeros(length, dtype=bool)
+            mask[::3] = True
+            migrate(store, deco, leavers=xp.asarray(mask))
         check(store, expected)
     store.restore(snapshot)
     check(store, saved)

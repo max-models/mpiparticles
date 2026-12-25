@@ -631,3 +631,52 @@ def test_the_default_host_sort_kernels_are_compiled():
         pytest.skip("no C++ compiler")
     assert sort_rows.selected() == "cpp"
     assert counting_sort.selected() == "cpp"
+
+
+def test_active_accessors_copy_when_every_marker_is_alive():
+    store = filled_store(4)
+    positions = store.active_positions()
+    weights = store.active_weights()
+    ids = store.active_ids()
+    assert not np.shares_memory(positions, store.positions)
+    assert not np.shares_memory(weights, store.weights)
+    assert not np.shares_memory(ids, store.ids)
+    positions[0, 0] = 99.0
+    weights[0] = 99.0
+    ids[0] = 99
+    assert store.positions[0, 0] == 0.0
+    assert store.weights[0] == 1.0
+    assert store.ids[0] == 0
+
+
+def test_large_active_copies_reuse_collected_buffers_only():
+    store = filled_store(1, ndim=2, nvel=2)
+    n = 5000
+    store.add(np.zeros((2, n)), np.zeros((2, n)), weights=1.0)
+    expected_positions = np.asarray(store.active_positions()).copy()
+    expected_weights = np.asarray(store.active_weights()).copy()
+    first = store.active_positions()
+    second = store.active_positions()
+    assert not np.shares_memory(first, second)
+    assert not np.shares_memory(first, store.positions)
+    first[...] = -1.0
+    second[...] = 2.0
+    assert np.array_equal(store.active_positions(), expected_positions)
+    # a view kept through ``base`` keeps its buffer out of the pool
+    held = store.active_positions()
+    base = held.base
+    before = np.array(base, copy=True)
+    del held
+    np.testing.assert_array_equal(store.active_positions(), expected_positions)
+    np.testing.assert_array_equal(base, before)
+    for _ in range(4):
+        copy = store.active_positions()
+        np.testing.assert_array_equal(copy, expected_positions)
+        copy[...] = 7.0
+        del copy
+    for _ in range(4):
+        weights = store.active_weights()
+        np.testing.assert_array_equal(weights, expected_weights)
+        weights[...] = 7.0
+        del weights
+    assert sum(map(len, store._host_copies._free.values())) <= 4
