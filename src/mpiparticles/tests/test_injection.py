@@ -355,6 +355,44 @@ def test_planar_flux_3d_cold_balanced_and_rethermalized() -> None:
     assert source.markers_per_step(constants.e, 1.0, 0.0) == 0
 
 
+@pytest.mark.parametrize("transverse", ["thermal", "cold"])
+@pytest.mark.parametrize("axis", ["x", "y", "z"])
+def test_planar_flux_3d_from_a_plane_normal_to_any_axis(
+    axis: str, transverse: str
+) -> None:
+    species = Species(ndim=3, nvel=3, weight=1.0)
+    source = PlanarFluxInjector3D(
+        0.1,
+        1.0,
+        2.0,
+        -3.0,
+        -1.0,
+        2.0e4 * constants.e,
+        -1.0,
+        rng=5,
+        transverse=transverse,
+        axis=axis,
+    )
+    assert source.axis == axis and source.position == 0.1
+    assert source.area == pytest.approx(2.0)
+    assert species.inject(source, 1.0) == 40_000
+    normal = "xyz".index(axis)
+    first, second = (normal + 1) % 3, (normal + 2) % 3
+    x, v = species.positions, species.velocities
+    np.testing.assert_array_equal(x[normal], 0.1)
+    for component, low, high in ((first, 1.0, 2.0), (second, -3.0, -1.0)):
+        assert low <= x[component].min() < low + 0.01
+        assert high - 0.01 < x[component].max() <= high
+        assert source.bounding_box.lower_bound[component] == low
+        assert source.bounding_box.upper_bound[component] == high
+        spread = species.v_th if transverse == "thermal" else 0.0
+        assert np.std(v[component]) == pytest.approx(spread, rel=0.02)
+    assert np.all(v[normal] < 0.0)
+    assert np.mean(v[normal]) == pytest.approx(
+        -species.v_th * np.sqrt(np.pi / 2.0), rel=0.02
+    )
+
+
 def test_planar_flux_3d_checks() -> None:
     for args, kwargs in (
         ((0.0, 0.0, 1.0, 0.0, 1.0, -1.0), {}),
@@ -363,6 +401,8 @@ def test_planar_flux_3d_checks() -> None:
         ((0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0), {}),
         ((0.0, 0.0, 1.0, 0.0, 1.0, 1.0), {"shape": "disc"}),
         ((0.0, 0.0, 1.0, 0.0, 1.0, 1.0), {"transverse": "warm"}),
+        ((0.0, 0.0, 1.0, 0.0, 1.0, 1.0), {"axis": "r"}),
+        ((0.0, 0.0, 1.0, 0.0, 1.0, 1.0), {"axis": "y", "rethermalize": True}),
     ):
         with pytest.raises(ValueError):
             PlanarFluxInjector3D(*args, **kwargs)
@@ -372,6 +412,9 @@ def test_planar_flux_3d_checks() -> None:
     for args in ((-1, 1.0), (1, -1.0)):
         with pytest.raises(ValueError):
             source.sample_thermalized_velocities(*args)
+    source = PlanarFluxInjector3D(0.0, 0.0, 1.0, 0.0, 1.0, 1.0, axis="z")
+    with pytest.raises(ValueError, match="normal to x"):
+        source.sample_thermalized_velocities(1, 1.0)
 
 
 # Volume sources
