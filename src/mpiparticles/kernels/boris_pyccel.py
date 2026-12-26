@@ -1,7 +1,7 @@
 """The Boris velocity update for the Pyccel kernels, inlined where they call it.
 
 The Pyccel version of ``boris.cuh`` (CUDA) and of `mpiparticles.kernels.boris`
-(NumPy and Metal), with the same arithmetic: :func:`boris_update`, and the relativistic
+(NumPy), with the same arithmetic: :func:`boris_update`, and the relativistic
 :func:`relativistic_boris_update` and :func:`lorentz_factor` on the proper velocity
 ``u = gamma v``. A Pyccel kernel, also of another package, imports them::
 
