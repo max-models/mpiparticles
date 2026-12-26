@@ -104,6 +104,7 @@ ini_options.addopts = "-ra"
 run.omit = [ "*/kernels/*/*_metal.py", "*/kernels/*/*_pyccel.py", "*/tests/*" ]
 run.source = [ "mpiparticles" ]
 report.show_missing = true
+report.fail_under = 95
 
 # PRs to devel test against the devel branches of the max-models packages (pinned in
 # uv.lock); PRs to main and the release use PyPI only (CI sets UV_NO_SOURCES).
