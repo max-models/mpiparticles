@@ -52,10 +52,8 @@ optional-dependencies.docs = [
   "nbformat>=5.11.1",
   "plasma-plots[web]>=0.2.5",
 ]
-# the Metal versions of the kernels (Apple-silicon GPU), see mpiparticles.kernels.catalog
 # surface sources on 3D objects mesh their surface (scikit-image's marching cubes)
 optional-dependencies.mesh = [ "simgeometry[mesh]" ]
-optional-dependencies.metal = [ "mlx; sys_platform == 'darwin' and platform_machine == 'arm64'" ]
 # without mpi4py, mpiparticles runs serially on maybempi's stand-in for mpi4py.MPI;
 # the tests that launch mpiexec need it
 optional-dependencies.mpi = [ "mpi4py" ]
@@ -99,9 +97,8 @@ ini_options.testpaths = [ "src" ]
 ini_options.addopts = "-ra"
 
 [tool.coverage]
-# the Pyccel kernels run compiled (the tests compare them with their NumPy versions); the
-# Metal versions run only on an Apple-silicon GPU
-run.omit = [ "*/kernels/*/*_metal.py", "*/kernels/*/*_pyccel.py", "*/tests/*" ]
+# the Pyccel kernels run compiled (the tests compare them with their NumPy versions)
+run.omit = [ "*/kernels/*/*_pyccel.py", "*/tests/*" ]
 run.source = [ "mpiparticles" ]
 report.show_missing = true
 
