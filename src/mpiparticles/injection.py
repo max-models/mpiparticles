@@ -730,6 +730,11 @@ class PlanarFluxInjector3D(_CountedSource):
     in balanced pairs); the tangential ones are Maxwellian (``transverse="thermal"``) or zero
     (``"cold"``).
 
+    With ``axis="y"`` or ``"z"`` the plane is normal to that axis instead: x, y and z above
+    stand for the axis and the next two in cyclic order, so ``x_source`` is the position
+    along it, and ``y_lo, y_hi, z_lo, z_hi`` bound z and x (``axis="y"``) or x and y
+    (``axis="z"``).
+
     With ``rethermalize=True`` the patch's plane is also a thermalization plane: a code gives
     markers crossing it fresh velocities from ``sample_thermalized_velocities``.
 
@@ -753,10 +758,17 @@ class PlanarFluxInjector3D(_CountedSource):
     transverse : str
         ``"thermal"`` (Maxwellian v_y, v_z) or ``"cold"`` (v_y = v_z = 0).
     rethermalize : bool
-        Whether a code resamples the velocities of markers crossing the plane.
+        Whether a code resamples the velocities of markers crossing the plane (a
+        plane normal to x only).
+    axis : str
+        The normal of the plane: ``"x"``, ``"y"`` or ``"z"``.
     """
 
     _STATE = ("_next_direction", "_next_thermalization_direction")
+
+    def _turned(self, components: Sequence[Any]) -> tuple[Any, ...]:
+        """Order the components along the normal and the next two axes as x, y, z."""
+        return tuple(components[(k - self._shift) % 3] for k in range(3))
 
     def __init__(
         self,
@@ -772,6 +784,7 @@ class PlanarFluxInjector3D(_CountedSource):
         shape: str = "rectangle",
         transverse: str = "thermal",
         rethermalize: bool = False,
+        axis: str = "x",
     ) -> None:
         """Initialize the 3-D planar flux source."""
         if current_density < 0.0:
@@ -784,6 +797,11 @@ class PlanarFluxInjector3D(_CountedSource):
             raise ValueError("shape must be 'rectangle' or 'ellipse'")
         if transverse not in ("thermal", "cold"):
             raise ValueError("transverse must be 'thermal' or 'cold'")
+        if axis not in ("x", "y", "z"):
+            raise ValueError(f"axis must be 'x', 'y' or 'z', got {axis!r}")
+        if rethermalize and axis != "x":
+            raise ValueError("a thermalization plane must be normal to x")
+        self._shift = "xyz".index(axis)
         self._x_source = float(x_source)
         self._y = (float(y_lo), float(y_hi))
         self._z = (float(z_lo), float(z_hi))
@@ -800,8 +818,8 @@ class PlanarFluxInjector3D(_CountedSource):
         self._next_direction = 1.0
         self._next_thermalization_direction = 1.0
         self._bounding_box = BoundingBox(
-            lower_bound=(self._x_source, self._y[0], self._z[0]),
-            upper_bound=(self._x_source, self._y[1], self._z[1]),
+            lower_bound=self._turned((self._x_source, self._y[0], self._z[0])),
+            upper_bound=self._turned((self._x_source, self._y[1], self._z[1])),
         )
 
     def _directions(self, num: int, thermalization: bool) -> Array:
@@ -818,10 +836,10 @@ class PlanarFluxInjector3D(_CountedSource):
     def _velocities(self, num: int, v_th: float, thermalization: bool) -> Array:
         vx = self._directions(num, thermalization) * flux_speeds(self._rng, num, v_th)
         if self._transverse == "cold":
-            return xp.stack([vx, xp.zeros(num), xp.zeros(num)], axis=0)
+            return xp.stack(self._turned([vx, xp.zeros(num), xp.zeros(num)]), axis=0)
         vy = random_streams.normal(0.0, v_th, num, rng=self._rng)
         vz = random_streams.normal(0.0, v_th, num, rng=self._rng)
-        return xp.stack([vx, vy, vz], axis=0)
+        return xp.stack(self._turned([vx, vy, vz]), axis=0)
 
     def _draw_positions(self, num: int) -> Array:
         """Positions ``(3, num)`` uniform over the patch."""
@@ -838,7 +856,7 @@ class PlanarFluxInjector3D(_CountedSource):
             z_pos = 0.5 * (self._z[0] + self._z[1]) + 0.5 * (
                 self._z[1] - self._z[0]
             ) * radius * xp.sin(angle)
-        return xp.stack([x_pos, y_pos, z_pos], axis=0)
+        return xp.stack(self._turned([x_pos, y_pos, z_pos]), axis=0)
 
     @property
     def area(self) -> float:
@@ -863,12 +881,17 @@ class PlanarFluxInjector3D(_CountedSource):
 
     @property
     def position(self) -> float:
-        """Return the thermalization plane ``x = x_source``."""
+        """Return the position of the plane along its normal, ``x_source``."""
         return self._x_source
 
     @property
+    def axis(self) -> str:
+        """Return the normal of the plane, ``"x"``, ``"y"`` or ``"z"``."""
+        return "xyz"[self._shift]
+
+    @property
     def direction(self) -> float | None:
-        """Return the fixed injection direction, or None for balanced +-x."""
+        """Return the fixed direction along the normal, or None for balanced ones."""
         return self._inject_direction
 
     @property
@@ -926,6 +949,8 @@ class PlanarFluxInjector3D(_CountedSource):
         array, shape (3, num_markers)
             The velocities.
         """
+        if self._shift:
+            raise ValueError("a thermalization plane must be normal to x")
         if num_markers < 0:
             raise ValueError("num_markers must be >= 0")
         if thermal_velocity < 0.0:
