@@ -16,6 +16,8 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   reused once every array and base view of it has been collected.
 
 ### Added
+- `PlanarFluxInjector3D(axis=...)`: the emitting plane may be normal to y or z too, as for the
+  side walls of a plasma source.
 - `sort_rows` host kernel (C++, Pyccel and NumPy fallback): one call reorders every marker
   column (`positions`, `velocities`, `weights`, `ids` and all `extra` rows) in place by a
   permutation; `ParticleStore.sort_by_key` uses it on NumPy storage, and a dense non-negative
