@@ -51,6 +51,8 @@ from mpiparticles.loading import MarkerLoad, invert_profile, sample_species
 from mpiparticles.moments import (
     BinAxis,
     bin_axes,
+    filled_bins,
+    merge_filled_bins,
     moment_indices,
     moment_name,
     moment_values,
@@ -91,6 +93,8 @@ __all__ = [
     "SPEED_OF_LIGHT",
     "StoreSnapshot",
     "bin_axes",
+    "filled_bins",
+    "merge_filled_bins",
     "boris_push",
     "boris_velocity",
     "coordinate_velocity",

@@ -7,6 +7,8 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- `phase_space_density` takes up to six axes and is 5 to 10 times faster (`bincount` on equal
+  bins instead of `histogramdd`).
 - `active_positions()`, `active_velocities()`, `active_weights()`, `active_ids()` and
   `active_extra()` make one direct C-contiguous copy when every marker is alive instead of
   calling `compress` with a boolean mask; with dead markers the mask path is unchanged and
@@ -23,6 +25,9 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   it first.
 
 ### Added
+- `filled_bins`: the phase-space bins that hold markers and the weight in each, summed over
+  the ranks, for binnings whose full array would be nearly empty; `merge_filled_bins` adds
+  several.
 - `PlanarFluxInjector3D(axis=...)`: the emitting plane may be normal to y or z too, as for the
   side walls of a plasma source.
 - `sort_rows` host kernel (C++, Pyccel and NumPy fallback): one call reorders every marker

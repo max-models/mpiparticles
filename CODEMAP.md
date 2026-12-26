@@ -71,7 +71,8 @@ docs/                  Astro/Starlight site: guides (md), hero.py, live demo, to
 | `keep_owned` | `exchange.py` | Not collective: drop markers this rank does not own (after a global load). | |
 | `global_count`, `gather_columns` | `collective.py` | Alive count over ranks; concatenate `(ncomp, n)` columns on the host. | |
 | `velocity_moments`, `moment_indices`, `moment_name`, `moment_values` | `moments.py` | Weighted moments `sum w v_i v_j ...` of every order up to `max_order`, each symmetric one once; `moment_values` gives the per-marker products for a grid deposit. | |
-| `phase_space_density`, `BinAxis`, `bin_axes` | `moments.py` | Weight per bin over the bin volume on 1-3 axes (`x`..`z`, `vx`..`vz`), summed over ranks. | |
+| `phase_space_density`, `BinAxis`, `bin_axes` | `moments.py` | Weight per bin over the bin volume on 1-6 axes (`x`..`z`, `vx`..`vz`), summed over ranks. | |
+| `filled_bins`, `merge_filled_bins` | `moments.py` | Only the bins that hold markers and their weight, for many axes; the sum of several. | |
 | `boris_push`, `boris_velocity` | `push.py` | One Boris step of a store / of a plain `(3, N)` velocity array; scalar or per-marker `dt` and `q/m`; `relativistic=True` pushes proper velocities. | |
 | `lorentz_factor`, `proper_velocity`, `coordinate_velocity`, `kinetic_energy`, `SPEED_OF_LIGHT` | `relativity.py` | Conversions for the relativistic push. | |
 | `guiding_centre_step`, `guiding_centre_push`, `magnetic_moment` | `guiding_centre.py` | Drift-kinetic kick-drift step; fields given as a callable `fields(points) -> (E, B, grad_B, kappa)`. | |
@@ -160,7 +161,7 @@ CuPy. Moments, densities and `gather_columns` return NumPy arrays on the host.
   `_pack_into`, `_place_arrivals`; compaction -> `store.py`: `compact`,
   `kernels/compact_rows/`.
 - A new velocity moment or binning → `moments.py`: `moment_indices`, `moment_values`,
-  `BinAxis`, `phase_space_density`.
+  `BinAxis`, `phase_space_density`, `filled_bins`.
 - Change the Boris scheme → the three block files `kernels/boris.py`,
   `kernels/boris_pyccel.py`, `kernels/boris.cuh`, then the kernels in
   `kernels/push_boris/`, `kernels/boris_velocity/` (and the relativistic folders);
