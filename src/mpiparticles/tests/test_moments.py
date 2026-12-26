@@ -11,6 +11,8 @@ import pytest
 from mpiparticles import (
     BinAxis,
     bin_axes,
+    filled_bins,
+    merge_filled_bins,
     moment_indices,
     moment_name,
     moment_values,
@@ -113,6 +115,42 @@ def test_the_phase_space_density_matches_numpy() -> None:
     np.testing.assert_allclose(density, expected / (0.2 * 0.5), rtol=1e-12)
 
 
+def test_markers_on_the_edges_are_binned_as_in_numpy() -> None:
+    axis = BinAxis("x", 0.0, 1.0, 4)
+    values = np.array([0.0, 0.25, 0.5, 1.0, np.nextafter(1.0, 0), -1e-9, 1.1, np.nan])
+    density = phase_space_density(values[None], np.zeros((1, 8)), np.ones(8), (axis,))
+    np.testing.assert_array_equal(density * 0.25, [1.0, 1.0, 1.0, 2.0])
+
+
+@pytest.mark.parametrize("num_bins", [3, 100])  # fewer and more bins than markers
+def test_the_filled_bins_are_those_of_the_full_array(num_bins) -> None:
+    positions, velocities, weights = _markers()
+    axes = {"x": (0, 1, 2), "vx": (-1, 2, num_bins), "vz": (-3, 3, num_bins)}
+    full = phase_space_density(positions, velocities, weights, axes)
+    bins, sums = filled_bins(positions, velocities, weights, axes)
+    assert bins.dtype == np.int64 and np.all(np.diff(bins) > 0) and np.all(sums > 0)
+    rebuilt = np.zeros(full.size)
+    rebuilt[bins] = sums / (0.5 * (3 / num_bins) * (6 / num_bins))
+    np.testing.assert_allclose(rebuilt.reshape(full.shape), full, rtol=1e-12)
+
+
+def test_the_filled_bins_of_parts_add_up() -> None:
+    positions, velocities, weights = _markers()
+    axes = {
+        name: (-4, 4, 30) if name[0] == "v" else (0, 1, 50)
+        for name in ("x", "y", "vx", "vy", "vz")
+    }
+    whole = filled_bins(positions, velocities, weights, axes)
+    parts = [
+        filled_bins(positions[:, part], velocities[:, part], weights[part], axes)
+        for part in (slice(0, 700), slice(700, 700), slice(700, None))
+    ]
+    merged = merge_filled_bins(parts)
+    np.testing.assert_array_equal(merged[0], whole[0])
+    np.testing.assert_allclose(merged[1], whole[1], rtol=1e-12)
+    assert merge_filled_bins([])[0].size == 0
+
+
 def test_bin_axes() -> None:
     axis = BinAxis("vx", -1.0, 1.0, 4)
     assert axis.is_velocity and axis.component == 0 and axis.units == "m/s"
@@ -120,7 +158,7 @@ def test_bin_axes() -> None:
     np.testing.assert_allclose(axis.centers, [-0.75, -0.25, 0.25, 0.75])
     assert axis.width == 0.5
     assert bin_axes({"x": (0, 1, 3)}) == (BinAxis("x", 0.0, 1.0, 3),)
-    with pytest.raises(ValueError, match="one to three"):
+    with pytest.raises(ValueError, match="one to six"):
         bin_axes({})
     with pytest.raises(ValueError, match="unknown"):
         BinAxis("w", 0.0, 1.0, 2)
@@ -128,6 +166,8 @@ def test_bin_axes() -> None:
         BinAxis("x", 1.0, 1.0, 2)
     with pytest.raises(ValueError, match="num_bins"):
         BinAxis("x", 0.0, 1.0, 0)
+    with pytest.raises(ValueError, match="each axis once"):
+        bin_axes([axis, axis])
 
 
 def test_an_axis_the_markers_lack_raises() -> None:

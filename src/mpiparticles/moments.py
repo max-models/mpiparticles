@@ -8,9 +8,11 @@ total weight (order 0), the momentum over the mass (order 1), ``sum w v_i v_j``
 into the moments on the nodes (mpifield's ``Field.deposit_density``).
 `velocity_moments` sums them over all markers of all ranks.
 
-`phase_space_density` bins the markers on one to three phase-space axes
+`phase_space_density` bins the markers on one to six phase-space axes
 (`BinAxis`: ``x``, ``y``, ``z``, ``vx``, ``vy``, ``vz``) and divides by the bin
 volume, so the result is the phase-space density, summed over the ranks.
+`filled_bins` returns only the bins that hold markers, for the many axes whose full
+array would be nearly empty.
 
 Examples
 --------
@@ -25,6 +27,7 @@ Examples
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from itertools import combinations_with_replacement
@@ -41,6 +44,8 @@ from mpiparticles._types import Array
 __all__ = [
     "BinAxis",
     "bin_axes",
+    "filled_bins",
+    "merge_filled_bins",
     "moment_indices",
     "moment_name",
     "moment_values",
@@ -193,7 +198,7 @@ def bin_axes(
 ) -> tuple[BinAxis, ...]:
     """Return ``axes`` as `BinAxis` objects, from ``{name: (lower, upper, num_bins)}``.
 
-    One to three axes, in the order of the dimensions of the binned array.
+    One to six axes, each once, in the order of the dimensions of the binned array.
     """
     if isinstance(axes, Mapping):
         result = tuple(
@@ -202,9 +207,42 @@ def bin_axes(
         )
     else:
         result = tuple(axes)
-    if not 1 <= len(result) <= 3:
-        raise ValueError("a phase-space binning needs one to three axes")
+    if not 1 <= len(result) <= 6:
+        raise ValueError("a phase-space binning needs one to six axes")
+    if len({axis.name for axis in result}) < len(result):
+        raise ValueError("a phase-space binning needs each axis once")
     return result
+
+
+def _binned(
+    positions: Array, velocities: Array, weights: Array, axes: Sequence[BinAxis]
+) -> tuple[Array, Array]:
+    """Return the flat bin index and the weight of each marker inside the ranges.
+
+    The bins are equal, so the index is one multiplication per axis and no search. As in
+    ``numpy.histogram``, a marker on the upper end of a range is in the last bin.
+    """
+    positions = xp.asarray(positions, dtype=float)
+    velocities = xp.asarray(velocities, dtype=float)
+    weights = xp.asarray(weights, dtype=float).reshape(-1)
+    inside = xp.ones(weights.size, dtype=bool)
+    columns = []
+    for axis in axes:
+        source = velocities if axis.is_velocity else positions
+        if axis.component >= source.shape[0]:
+            raise ValueError(
+                f"axis {axis.name!r} needs {'velocity' if axis.is_velocity else 'position'}"
+                f" component {axis.component}, the markers have {source.shape[0]}"
+            )
+        column = source[axis.component]
+        inside &= (column >= axis.lower) & (column <= axis.upper)
+        columns.append(column)
+    bins = xp.zeros(int(inside.sum()), dtype=np.int64)
+    for axis, column in zip(axes, columns, strict=True):
+        num_bins = int(axis.num_bins)
+        index = ((column[inside] - axis.lower) / axis.width).astype(np.int64)
+        bins = bins * num_bins + xp.minimum(index, num_bins - 1)
+    return bins, weights[inside]
 
 
 @sp.profile("mpiparticles.phase_space_density", tags=PROFILE_TAGS)
@@ -226,22 +264,59 @@ def phase_space_density(
     Collective on ``comm``; with ``comm=None`` or one rank no MPI call is made.
     """
     axes = bin_axes(axes)
-    positions = xp.asarray(positions, dtype=float)
-    velocities = xp.asarray(velocities, dtype=float)
-    columns = []
-    for axis in axes:
-        source = velocities if axis.is_velocity else positions
-        if axis.component >= source.shape[0]:
-            raise ValueError(
-                f"axis {axis.name!r} needs {'velocity' if axis.is_velocity else 'position'}"
-                f" component {axis.component}, the markers have {source.shape[0]}"
-            )
-        columns.append(source[axis.component])
-    counts, _ = xp.histogramdd(
-        xp.stack(columns, axis=-1),
-        bins=[xp.asarray(axis.edges) for axis in axes],
-        weights=xp.asarray(weights, dtype=float).reshape(-1),
-    )
+    bins, weights = _binned(positions, velocities, weights, axes)
+    shape = tuple(int(axis.num_bins) for axis in axes)
+    counts = xp.bincount(bins, weights=weights, minlength=math.prod(shape))
     volume = float(np.prod([axis.width for axis in axes]))
-    local = np.ascontiguousarray(xp.to_numpy(counts), dtype=float) / volume
-    return _sum_over_ranks(local, comm)
+    local = np.ascontiguousarray(xp.to_numpy(counts), dtype=float).reshape(shape)
+    return _sum_over_ranks(local / volume, comm)
+
+
+def merge_filled_bins(
+    parts: Sequence[tuple[np.ndarray, np.ndarray]],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the sum of several results of `filled_bins` on the same axes."""
+    if not parts:
+        return np.zeros(0, dtype=np.int64), np.zeros(0)
+    bins, position = np.unique(
+        np.concatenate([part[0] for part in parts]), return_inverse=True
+    )
+    values = np.concatenate([part[1] for part in parts])
+    return bins, np.bincount(position, weights=values, minlength=bins.size)
+
+
+@sp.profile("mpiparticles.filled_bins", tags=PROFILE_TAGS)
+def filled_bins(
+    positions: Array,
+    velocities: Array,
+    weights: Array,
+    axes: Mapping[str, tuple[float, float, int]] | Sequence[BinAxis],
+    comm: Any = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the bins that hold markers and the weight in each, on up to six axes.
+
+    For many axes nearly every bin is empty, and the array of `phase_space_density`
+    would not fit in memory. This returns the indices of the filled bins in that array
+    flattened (C order, ascending, int64) and the sums of the weights in them, not divided
+    by the bin volume. ``np.unravel_index(bins, shape)`` gives the index per axis, and
+    `merge_filled_bins` adds results, e.g. of several times. The arguments are those of
+    `phase_space_density`; NumPy arrays, the same on every rank. Collective on ``comm``.
+    """
+    axes = bin_axes(axes)
+    bins, weights = _binned(positions, velocities, weights, axes)
+    total = math.prod(int(axis.num_bins) for axis in axes)
+    if total <= 4 * bins.size:
+        # an array of all the bins is cheaper than sorting the markers
+        markers = xp.bincount(bins, minlength=total)
+        filled = xp.flatnonzero(markers)
+        sums = xp.bincount(bins, weights=weights, minlength=total)[filled]
+    else:
+        filled, position = xp.unique(bins, return_inverse=True)
+        sums = xp.bincount(position, weights=weights, minlength=filled.size)
+    local = (
+        np.asarray(xp.to_numpy(filled), dtype=np.int64),
+        np.asarray(xp.to_numpy(sums), dtype=float),
+    )
+    if comm is None or comm.Get_size() == 1:
+        return local
+    return merge_filled_bins(comm.allgather(local))

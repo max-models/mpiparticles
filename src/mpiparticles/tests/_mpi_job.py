@@ -19,6 +19,7 @@ from mpiparticles import (
     BoxDecomposition,
     IdAllocator,
     ParticleStore,
+    filled_bins,
     gather_columns,
     global_count,
     migrate,
@@ -808,6 +809,17 @@ def main() -> None:
         phase_space_density(positions_all, velocities, weights_all, axes),
         rtol=1e-12,
     )
+    axes = {"x": (0.0, 1.0, 20), "vx": (-2.0, 2.0, 30), "vy": (-2.0, 2.0, 30)}
+    filled = filled_bins(
+        shared.active_positions(),
+        shared.active_velocities(),
+        shared.active_weights(),
+        axes,
+        COMM,
+    )
+    expected = filled_bins(positions_all, velocities, weights_all, axes)
+    np.testing.assert_array_equal(filled[0], expected[0])
+    np.testing.assert_allclose(filled[1], expected[1], rtol=1e-12)
 
     # the regions inside a migration, with the tag on
     import scope_profiler as sp
