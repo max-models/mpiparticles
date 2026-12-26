@@ -15,6 +15,13 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   reuse, so repeated accessor calls avoid mapping and faulting fresh pages; a buffer is only
   reused once every array and base view of it has been collected.
 
+### Removed
+
+- The Metal kernels: the `<name>_metal.py` versions, `catalog.metal_kernel`,
+  `METAL_KERNEL_NAMES`, `BORIS_METAL_HEADER`, `RELATIVISTIC_BORIS_METAL_HEADER`,
+  `GUIDING_CENTRE_METAL_HEADER` and the `metal` extra. picnic imported some of them: update
+  it first.
+
 ### Added
 - `PlanarFluxInjector3D(axis=...)`: the emitting plane may be normal to y or z too, as for the
   side walls of a plasma source.

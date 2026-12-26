@@ -1,6 +1,6 @@
 """The gather_row kernel: Pyccel and NumPy versions with the same arguments.
 
-A host-only kernel (no CUDA or Metal version): on CuPy arrays the store gathers with
+A host-only kernel (no CUDA version): on CuPy arrays the store gathers with
 ``xp.take``. ``kernel(...)`` runs the Pyccel version, or the NumPy version if Pyccel is
 unavailable.
 """

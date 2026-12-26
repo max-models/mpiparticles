@@ -4,8 +4,7 @@
 //     #include "mpiparticles/kernels/boris.cuh"
 //
 // with include_dirs=xp.kernels.source_roots("mpiparticles"). boris.py next to this file has
-// the NumPy version (mpiparticles.kernels.boris.boris_update) and the Metal one
-// (BORIS_METAL_HEADER, RELATIVISTIC_BORIS_METAL_HEADER) and boris_pyccel.py the Pyccel one.
+// the NumPy version (mpiparticles.kernels.boris.boris_update) and boris_pyccel.py the Pyccel one.
 //
 // Each function has a double and a float overload. The float ones are the same arithmetic in
 // float, with float literals and sqrtf, for the float32 instances of templated kernels: no

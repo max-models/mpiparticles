@@ -1,4 +1,4 @@
-r"""The guiding-centre blocks shared by the kernels: NumPy (or CuPy) and Metal versions.
+r"""The guiding-centre blocks shared by the kernels: the NumPy (or CuPy) versions.
 
 A guiding-centre (drift-kinetic) marker is its guiding centre ``X``, its parallel velocity
 ``v_par`` and its magnetic moment ``mu = m v_perp^2 / (2 B)``. Two blocks give its motion:
@@ -20,7 +20,7 @@ A guiding-centre (drift-kinetic) marker is its guiding centre ``X``, its paralle
   ``b`` (the gyrophase carried along).
 
 ``guiding_centre.cuh`` is the CUDA version (device functions ``mpiparticles_gc_rates`` and
-``mpiparticles_gc_velocity``), :data:`GUIDING_CENTRE_METAL_HEADER` the Metal one and
+``mpiparticles_gc_velocity``) and
 ``guiding_centre_pyccel.py`` the Pyccel one, all with the same arithmetic. The kernels
 ``guiding_centre_rates`` and ``guiding_centre_velocity`` and the schemes of
 `mpiparticles.guiding_centre` use them, and so can the fused pushes of other codes.
@@ -33,39 +33,9 @@ import cunumpy as xp
 from mpiparticles._types import Array
 
 __all__ = [
-    "GUIDING_CENTRE_METAL_HEADER",
     "guiding_centre_rates",
     "guiding_centre_velocity",
 ]
-
-#: The Metal functions ``mpiparticles_gc_rates`` (returns ``float4``: ``dX/dt`` and
-#: ``dv_par/dt``) and ``mpiparticles_gc_velocity`` (returns the new ``float3`` velocity),
-#: float32.
-GUIDING_CENTRE_METAL_HEADER = """
-inline float4 mpiparticles_gc_rates(float3 e, float3 b, float3 grad_b, float3 kappa,
-                                    float v_par, float mu, float charge, float mass) {
-    float magnitude = metal::length(b);
-    float3 unit = b / magnitude;
-    float3 drift = v_par * unit
-        + metal::cross(e, b) / (magnitude * magnitude)
-        + (mu / (charge * magnitude)) * metal::cross(unit, grad_b)
-        + (mass * v_par * v_par / (charge * magnitude)) * metal::cross(unit, kappa);
-    float accel = (charge / mass) * metal::dot(e, unit) - (mu / mass) * metal::dot(unit, grad_b);
-    return float4(drift, accel);
-}
-
-inline float3 mpiparticles_gc_velocity(float3 v, float3 b_old, float3 b_new,
-                                       float v_par, float mu, float mass) {
-    float3 old_unit = b_old / metal::length(b_old);
-    float magnitude = metal::length(b_new);
-    float3 unit = b_new / magnitude;
-    float3 perp = v - metal::dot(v, old_unit) * old_unit;
-    float3 direction = perp - metal::dot(perp, unit) * unit;
-    float norm = metal::max(metal::length(direction), 1.0e-30f);
-    float v_perp = metal::sqrt(metal::max(2.0f * mu * magnitude / mass, 0.0f));
-    return v_par * unit + (v_perp / norm) * direction;
-}
-"""
 
 
 def _cross(a: Array, b: Array, module) -> Array:

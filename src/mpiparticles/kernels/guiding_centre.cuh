@@ -4,8 +4,7 @@
 //     #include "mpiparticles/kernels/guiding_centre.cuh"
 //
 // with include_dirs=xp.kernels.source_roots("mpiparticles"). guiding_centre.py next to this
-// file has the NumPy versions and the Metal one (GUIDING_CENTRE_METAL_HEADER);
-// guiding_centre_pyccel.py the Pyccel one, with the same arithmetic.
+// file has the NumPy versions and guiding_centre_pyccel.py the Pyccel one, with the same arithmetic.
 //
 // Each function has a double and a float overload. The float ones are the same arithmetic in
 // float, with float literals and sqrtf, for the float32 instances of templated kernels: no

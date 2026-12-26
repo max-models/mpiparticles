@@ -1,11 +1,8 @@
-"""The Boris velocity update shared by the kernels: NumPy (or CuPy) and Metal versions.
+"""The Boris velocity update shared by the kernels: the NumPy (or CuPy) versions.
 
 :func:`boris_update` is the NumPy version of ``boris.cuh`` (the CUDA device function
-``mpiparticles_boris``), and :data:`BORIS_METAL_HEADER` the Metal one, the source of
-``mpiparticles_boris`` to pass as ``header=`` of a Metal kernel.
-:func:`relativistic_boris_update` and :func:`lorentz_factor` (with
-:data:`RELATIVISTIC_BORIS_METAL_HEADER`) are the relativistic versions, on the proper velocity
-``u = gamma v``. The kernels of mpiparticles use them, and so can the fused pushes of other
+``mpiparticles_boris``). :func:`relativistic_boris_update` and :func:`lorentz_factor` are the
+relativistic versions, on the proper velocity ``u = gamma v``. The kernels of mpiparticles use them, and so can the fused pushes of other
 codes; ``boris_pyccel.py`` has the Pyccel versions, with the same arithmetic.
 """
 
@@ -16,42 +13,10 @@ import cunumpy as xp
 from mpiparticles._types import Array
 
 __all__ = [
-    "BORIS_METAL_HEADER",
-    "RELATIVISTIC_BORIS_METAL_HEADER",
     "boris_update",
     "lorentz_factor",
     "relativistic_boris_update",
 ]
-
-#: The Metal function ``float3 mpiparticles_boris(float3 v, float3 kick, float3 t)``: the
-#: velocity after the half kick, the rotation about ``t`` and the second half kick
-#: (float32).
-BORIS_METAL_HEADER = """
-inline float3 mpiparticles_boris(float3 v, float3 kick, float3 t) {
-    float3 minus = v + kick;
-    float3 s = (2.0f / (1.0f + metal::dot(t, t))) * t;
-    float3 prime = minus + metal::cross(minus, t);
-    return minus + metal::cross(prime, s) + kick;
-}
-"""
-
-#: The Metal functions ``float mpiparticles_lorentz_factor(float3 u, float inv_c2)`` and
-#: ``float3 mpiparticles_relativistic_boris(float3 u, float3 kick, float3 b, float inv_c2)``:
-#: the Lorentz factor of the proper velocity ``u`` and ``u`` after the half kick, the rotation
-#: about ``b / gamma`` and the second half kick (float32); includes `BORIS_METAL_HEADER`.
-RELATIVISTIC_BORIS_METAL_HEADER = (
-    BORIS_METAL_HEADER
-    + """
-inline float mpiparticles_lorentz_factor(float3 u, float inv_c2) {
-    return metal::sqrt(1.0f + metal::dot(u, u) * inv_c2);
-}
-
-inline float3 mpiparticles_relativistic_boris(float3 u, float3 kick, float3 b, float inv_c2) {
-    float gamma = mpiparticles_lorentz_factor(u + kick, inv_c2);
-    return mpiparticles_boris(u, kick, b / gamma);
-}
-"""
-)
 
 
 def _cross(a: Array, b: Array, module) -> Array:

@@ -48,7 +48,7 @@ def source() -> str:
     src = f'''"""The guiding-centre blocks for the Pyccel kernels, inlined where they are called.
 
 The Pyccel version of ``guiding_centre.cuh`` (CUDA) and of `mpiparticles.kernels.guiding_centre`
-(NumPy and Metal), with the same arithmetic. A Pyccel kernel, also of another package, imports
+(NumPy), with the same arithmetic. A Pyccel kernel, also of another package, imports
 them::
 
     from mpiparticles.kernels.guiding_centre_pyccel import gc_rates, gc_velocity

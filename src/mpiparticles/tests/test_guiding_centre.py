@@ -1,9 +1,8 @@
 """Guiding centres: the blocks in every backend, and the drifts and the mirror force.
 
 The Pyccel blocks (``guiding_centre_pyccel.py``, run in Python) are the source of truth:
-the NumPy blocks, the compiled kernels, the CUDA versions (on cunumpy's emulator, skipped
-without a C++ compiler; end to end on the fake CuPy) and the Metal versions (on an
-Apple-silicon Mac, float32) agree with them.
+the NumPy blocks, the compiled kernels and the CUDA versions (on cunumpy's emulator, skipped
+without a C++ compiler; end to end on the fake CuPy) agree with them.
 """
 
 import textwrap
@@ -15,10 +14,9 @@ from cunumpy.kernel_testing import (
     emulation_compiler,
     run_in_fake_cupy_subprocess,
 )
-from cunumpy.kernels import metal_available
 
 import mpiparticles as mp
-from mpiparticles.kernels.catalog import KERNELS, metal_kernel
+from mpiparticles.kernels.catalog import KERNELS
 from mpiparticles.kernels.guiding_centre import (
     guiding_centre_rates,
     guiding_centre_velocity,
@@ -26,9 +24,6 @@ from mpiparticles.kernels.guiding_centre import (
 
 N = 129
 EMULATOR = pytest.mark.skipif(emulation_compiler() is None, reason="no C++ compiler")
-METAL = pytest.mark.skipif(
-    not metal_available(), reason="MLX with a Metal GPU is not available"
-)
 
 
 def _rates_case(rng, n=N):
@@ -298,28 +293,6 @@ def test_the_step_runs_on_cupy_arrays():
         """
     )
     run_in_fake_cupy_subprocess(code, timeout=600)
-
-
-def _close(gpu, cpu, tol=3e-5):
-    scale = max(float(np.abs(cpu).max()), 1e-30)
-    np.testing.assert_allclose(gpu / scale, cpu / scale, rtol=0.0, atol=tol)
-
-
-@METAL
-def test_the_metal_kernels_agree():
-    rng = np.random.default_rng(4)
-    args = _rates_case(rng)
-    expected = (np.empty((3, N)), np.empty(N))
-    got = (np.empty((3, N)), np.empty(N))
-    KERNELS["guiding_centre_rates"](*args, *expected)
-    metal_kernel("guiding_centre_rates")(*args, *got)
-    for a, b in zip(got, expected, strict=True):
-        _close(a, b)
-    args = _velocity_case(rng)
-    expected = [a.copy() if isinstance(a, np.ndarray) else a for a in args]
-    KERNELS["guiding_centre_velocity"](*expected)
-    metal_kernel("guiding_centre_velocity")(*args)
-    _close(args[0], expected[0])
 
 
 # --- the motion ------------------------------------------------------------- #

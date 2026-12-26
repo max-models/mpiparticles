@@ -36,19 +36,19 @@ src/mpiparticles/
   _types.py            Array alias (NumPy or CuPy)
   kernels/
     __init__.py        KERNEL_PACKAGE = cunumpy KernelPackage("mpiparticles")
-    catalog.py         KERNELS by name, metal_kernel(name)
-    boris.py           NumPy/CuPy Boris blocks + Metal headers
+    catalog.py         KERNELS by name
+    boris.py           NumPy/CuPy Boris blocks
     boris_pyccel.py    Pyccel @inline Boris blocks (imported by other packages' kernels)
     boris.cuh          CUDA device functions for the Boris blocks
     guiding_centre.py, guiding_centre_pyccel.py, guiding_centre.cuh
                        the same three for the guiding-centre blocks
     _generate_guiding_centre_pyccel.py   writes guiding_centre_pyccel.py
     <name>/            one folder per kernel: __init__.py, <name>_pyccel.py,
-                       <name>_numpy.py, <name>_cuda.cu, <name>_metal.py
+                       <name>_numpy.py, <name>_cuda.cu
                        (boris_velocity, push_boris, relativistic_boris_velocity,
                         push_relativistic_boris, guiding_centre_rates,
-                        guiding_centre_velocity, delta_weights and delta_weights_profile
-                        (no Metal); counting_sort, compact_rows, gather_row and sort_rows
+                        guiding_centre_velocity, delta_weights and delta_weights_profile;
+                        counting_sort, compact_rows, gather_row and sort_rows
                         (C++, Pyccel, NumPy) are host kernels)
   tests/               pytest suite, plus _mpi_job.py run under mpiexec
 tutorials/             Jupyter notebooks, converted into the docs
@@ -80,7 +80,7 @@ docs/                  Astro/Starlight site: guides (md), hero.py, live demo, to
 | `maxwellian_velocities`, `flux_speeds`, `quiet_start`, `radical_inverse`, `as_generator` | `sampling.py` | Basic draws on a NumPy or CuPy generator; `as_generator` gives cunumpy's `random_streams` generators. | |
 | `MarkerSpecies` | `injection.py` | Charge, mass, marker weight, thermal speed, `ndim`, `nvel` of an emitted species. | `thermal_velocity_at` |
 | Sources | `injection.py` | `PlanarFluxInjector1D/2D` (+ `planar_flux_injector`), `UniformVolumeSource`, `ProfiledVolumeSource` (+ `cosine_profile`), `ChargeBalanceSource`, `ReemissionSource`, `SurfaceSource`, `SurfaceConversionSource`, `DirectedSource` (+ `orthonormal_frame`). | `emit(dt, species)`, `inject(store, dt, species)`, `flux_fraction`, `markers_per_step` |
-| `KERNELS`, `metal_kernel` | `kernels/catalog.py` | The compiled kernels by name; the Metal versions on request. | |
+| `KERNELS` | `kernels/catalog.py` | The compiled kernels by name. | |
 
 Not everything is re-exported from `mpiparticles`: the sources, most of `sampling` and the
 kernel blocks are imported from their modules (`mpiparticles.injection`, ...).
@@ -130,11 +130,9 @@ A typical PIC step on one rank (as picnic does it):
 `kernel = KERNEL_PACKAGE.from_folder(__name__)` (cunumpy's `KernelPackage`). Calling
 `kernel(...)` dispatches on the arrays: CuPy arrays run `<name>_cuda.cu` (NVRTC), host
 arrays run `<name>_pyccel.py` compiled with Pyccel on first use (OpenMP loops), or
-`<name>_numpy.py` when Pyccel is missing (Pyodide in the browser). Metal versions
-(`<name>_metal.py`, float32 via MLX) are never dispatched automatically; get one with
-`kernels.catalog.metal_kernel(name)`. The per-marker arithmetic exists as shared blocks in
+`<name>_numpy.py` when Pyccel is missing (Pyodide in the browser). The per-marker arithmetic exists as shared blocks in
 three flavours with the same arithmetic: `kernels/boris.py` and `kernels/guiding_centre.py`
-(NumPy/CuPy plus Metal header strings), `boris_pyccel.py` and `guiding_centre_pyccel.py`
+(NumPy/CuPy), `boris_pyccel.py` and `guiding_centre_pyccel.py`
 (Pyccel `@inline`), and `boris.cuh` / `guiding_centre.cuh` (CUDA). picnic's own fused
 kernels import these blocks (`from mpiparticles.kernels.boris_pyccel import boris_update`).
 
@@ -194,8 +192,8 @@ CuPy. Moments, densities and `gather_columns` return NumPy arrays on the host.
 - `test_mpi.py` runs `tests/_mpi_job.py` under `mpiexec -n 2` and `-n 4` (also with ids
   above `2**53`); it is skipped without `mpiexec` and mpi4py.
 - `test_kernels.py` compares the CUDA versions (run on the CPU through cunumpy's CUDA
-  emulator) and the Metal versions (only on Apple silicon with MLX) against the CPU ones.
-- Coverage omits the Pyccel and Metal kernel files and the tests (`pyproject.toml`).
+  emulator) against the CPU ones.
+- Coverage omits the Pyccel kernel files and the tests (`pyproject.toml`).
 - Tutorials (`tutorials/*.ipynb`): `moving_markers`, `delta_f_markers`, `moments_and_binning`,
   `pushing_markers` (Boris and guiding centre), `relativistic_markers`, `loading_markers`;
   `index.ipynb` lists them. `make docs-notebooks` executes and converts them.
