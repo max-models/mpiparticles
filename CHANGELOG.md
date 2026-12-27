@@ -6,7 +6,10 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed
-
+- `SurfaceSource` divides its current density by the charge of the emitted species, as the plane
+  sources do, instead of by e: a species of charge 2e emitted twice the current asked for. A
+  neutral species still leaves at `J / e` particles (`emitted_charge`). `particle_rate(charge)`
+  replaces the property `rate`, and `markers_per_step(charge, weight, dt)` takes the charge.
 - `phase_space_density` takes up to six axes and is 5 to 10 times faster (`bincount` on equal
   bins instead of `histogramdd`).
 - `active_positions()`, `active_velocities()`, `active_weights()`, `active_ids()` and
