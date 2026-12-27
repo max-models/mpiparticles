@@ -1117,10 +1117,8 @@ def test_a_surface_emits_the_current_for_every_charge(kind: str, number: int) ->
     ndim = 3 if kind == "sphere" else 2
     charge = number * constants.e
     species = Species(ndim=ndim, nvel=3, weight=1.0e3, charge=charge)
-    dt, steps = (
-        1.0e-14,
-        40,
-    )  # tens to hundreds of markers per step, never a whole number
+    # tens to hundreds of markers per step, never a whole number
+    dt, steps = 1.0e-14, 40
     assert source.particle_rate(charge) * dt / 1.0e3 % 1.0 > 1e-3
     for _ in range(steps):
         species.inject(source, dt)
@@ -1146,6 +1144,17 @@ def test_a_conversion_source_does_not_read_the_charge(charge: float) -> None:
     assert source.particle_rate(charge) == 0.0
     source.add_impacts(np.array([[0.3], [0.0]]), np.array([20.0]))
     assert Species(ndim=2, nvel=2, charge=charge).inject(source, 1.0) == 10
+
+
+def test_a_surface_carries_the_fraction_on_between_species_of_other_charge() -> None:
+    source = SurfaceSource(PLATE, current_density=1.0, rng=5)
+    dt = 0.5 / source.particle_rate(constants.e)
+    # half a marker of charge e, a quarter of 2e, a sixth of -3e
+    created = [
+        Species(ndim=2, nvel=2, charge=number * constants.e).inject(source, dt)
+        for number in (1, 2, 1, -3, 1, 2)
+    ]
+    assert created == [0, 0, 1, 0, 0, 1]
 
 
 def test_a_rank_emits_its_share_of_the_surface_current() -> None:
