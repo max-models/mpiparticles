@@ -1117,7 +1117,10 @@ def test_a_surface_emits_the_current_for_every_charge(kind: str, number: int) ->
     ndim = 3 if kind == "sphere" else 2
     charge = number * constants.e
     species = Species(ndim=ndim, nvel=3, weight=1.0e3, charge=charge)
-    dt, steps = 1.0e-14, 40  # 4 to 80 markers per step, none a whole number
+    dt, steps = (
+        1.0e-14,
+        40,
+    )  # tens to hundreds of markers per step, never a whole number
     assert source.particle_rate(charge) * dt / 1.0e3 % 1.0 > 1e-3
     for _ in range(steps):
         species.inject(source, dt)
@@ -1133,6 +1136,16 @@ def test_a_surface_emits_a_neutral_species_per_elementary_charge() -> None:
         created[str(charge)] = sum(species.inject(source, 1.0e-13) for _ in range(9))
     counts = set(created.values())
     assert len(counts) == 1 and counts.pop() == int(1.8e-12 * 1.6 / constants.e / 1e3)
+
+
+@pytest.mark.parametrize(
+    "charge", [constants.e, -2.0 * constants.e, 0.0, float("nan"), float("inf")]
+)
+def test_a_conversion_source_does_not_read_the_charge(charge: float) -> None:
+    source = SurfaceConversionSource(PLATE, "ions", 0.5, rng=1)
+    assert source.particle_rate(charge) == 0.0
+    source.add_impacts(np.array([[0.3], [0.0]]), np.array([20.0]))
+    assert Species(ndim=2, nvel=2, charge=charge).inject(source, 1.0) == 10
 
 
 def test_a_rank_emits_its_share_of_the_surface_current() -> None:

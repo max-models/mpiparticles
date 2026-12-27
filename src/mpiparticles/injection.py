@@ -2345,7 +2345,7 @@ class SurfaceConversionSource(SurfaceSource):
         self.emitted_per_segment = np.zeros(self._starts.shape[0])
 
     def particle_rate(self, charge: float) -> float:
-        """Return 0: the emission follows the absorbed projectiles, not a rate."""
+        """Return 0: the emission follows the absorbed projectiles, whatever ``charge``."""
         return 0.0
 
     def nearest_surface(self, positions: Array) -> tuple[np.ndarray, np.ndarray]:
