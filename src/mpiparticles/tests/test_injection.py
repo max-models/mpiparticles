@@ -31,6 +31,7 @@ from mpiparticles.injection import (
     SurfaceSource,
     UniformVolumeSource,
     cosine_profile,
+    emitted_charge,
     object_surface_segments,
     object_surface_triangles,
     planar_flux_injector,
@@ -1071,11 +1072,13 @@ def test_select_keeps_only_the_channel_walls() -> None:
 def test_surface_emission_rate_and_markers_lie_just_outside() -> None:
     species = Species(ndim=2, nvel=2, weight=1.0e3)
     source = SurfaceSource(PLATE, current_density=2.0, rng=5, offset=1e-4)
-    assert source.rate == pytest.approx(2.0 * 1.6 / constants.e)
+    assert source.particle_rate(constants.e) == pytest.approx(2.0 * 1.6 / constants.e)
     assert source.current_density == 2.0 and source.sampling is None
     dt = 1.0e-13
     created = sum(species.inject(source, dt) for _ in range(50))
-    assert abs(created - source.rate * dt * 50 / 1.0e3) <= 1.0 + 1e-9
+    assert (
+        abs(created - source.particle_rate(constants.e) * dt * 50 / 1.0e3) <= 1.0 + 1e-9
+    )
     positions, velocities = species.positions, species.velocities
     assert not any(PLATE.contains(tuple(p)) for p in positions.T)
     vertical = (positions[0] < 0.4) | (positions[0] > 0.6)
@@ -1085,6 +1088,105 @@ def test_surface_emission_rate_and_markers_lie_just_outside() -> None:
     assert np.all(
         np.sign(velocities[1, ~vertical]) == np.sign(positions[1, ~vertical] - 0.5)
     )
+
+
+# a cylinder of radius R and length L, and a cone of the same size, drawn mirrored
+R, L = 0.5, 2.0
+CYLINDER = [(0.0, -R), (L, -R), (L, R), (0.0, R)]
+CYLINDER_AREA = 2 * np.pi * R * L + 2 * np.pi * R**2
+
+
+def _surface_source(kind: str, **options) -> tuple[SurfaceSource, float]:
+    """A source on a plate, a cylinder of revolution or a sphere, and its extent."""
+    if kind == "plane":
+        return SurfaceSource(PLATE, **options), 1.6
+    if kind == "revolution":
+        source = SurfaceSource(Polygon(vertices=CYLINDER), **options)
+        source.cylindrical = True
+        return source, CYLINDER_AREA
+    from simgeometry.objects.sphere import Sphere
+
+    source = SurfaceSource(Sphere(midpoint=(0.0, 0.0, 0.0), radius=0.5), **options)
+    return source, source.total_area
+
+
+@pytest.mark.parametrize("kind", ["plane", "revolution", "sphere"])
+@pytest.mark.parametrize("number", [1, -1, 2, -3])
+def test_a_surface_emits_the_current_for_every_charge(kind: str, number: int) -> None:
+    source, extent = _surface_source(kind, current_density=2.0, rng=1)
+    ndim = 3 if kind == "sphere" else 2
+    charge = number * constants.e
+    species = Species(ndim=ndim, nvel=3, weight=1.0e3, charge=charge)
+    # tens to hundreds of markers per step, never a whole number
+    dt, steps = 1.0e-14, 40
+    assert source.particle_rate(charge) * dt / 1.0e3 % 1.0 > 1e-3
+    for _ in range(steps):
+        species.inject(source, dt)
+    emitted = abs(charge) * np.sum(species.weights)
+    assert abs(emitted - 2.0 * extent * dt * steps) <= abs(charge) * 1.0e3 * (1 + 1e-9)
+
+
+def test_a_surface_emits_a_neutral_species_per_elementary_charge() -> None:
+    created = {}
+    for charge in (0.0, -0.0, constants.e, -constants.e):
+        source = SurfaceSource(PLATE, current_density=2.0, rng=5)
+        species = Species(ndim=2, nvel=2, weight=1.0e3, charge=charge)
+        created[str(charge)] = sum(species.inject(source, 1.0e-13) for _ in range(9))
+    counts = set(created.values())
+    assert len(counts) == 1 and counts.pop() == int(1.8e-12 * 1.6 / constants.e / 1e3)
+
+
+@pytest.mark.parametrize(
+    "charge", [constants.e, -2.0 * constants.e, 0.0, float("nan"), float("inf")]
+)
+def test_a_conversion_source_does_not_read_the_charge(charge: float) -> None:
+    source = SurfaceConversionSource(PLATE, "ions", 0.5, rng=1)
+    assert source.particle_rate(charge) == 0.0
+    source.add_impacts(np.array([[0.3], [0.0]]), np.array([20.0]))
+    assert Species(ndim=2, nvel=2, charge=charge).inject(source, 1.0) == 10
+
+
+def test_a_surface_carries_the_fraction_on_between_species_of_other_charge() -> None:
+    source = SurfaceSource(PLATE, current_density=1.0, rng=5)
+    dt = 0.5 / source.particle_rate(constants.e)
+    # half a marker of charge e, a quarter of 2e, a sixth of -3e
+    created = [
+        Species(ndim=2, nvel=2, charge=number * constants.e).inject(source, dt)
+        for number in (1, 2, 1, -3, 1, 2)
+    ]
+    assert created == [0, 0, 1, 0, 0, 1]
+
+
+def test_a_rank_emits_its_share_of_the_surface_current() -> None:
+    charge = 2.0 * constants.e
+    source = SurfaceSource(PLATE, current_density=2.0, rng=5)
+    source.flux_fraction = 0.25
+    species = Species(ndim=2, nvel=2, charge=charge)
+    dt = 1.0e-16
+    created = sum(species.inject(source, dt) for _ in range(9))
+    assert created == int(0.25 * 2.0 * 1.6 * 9 * dt / charge)
+    # the rate is that of all ranks together
+    assert source.particle_rate(charge) == pytest.approx(3.2 / charge)
+
+
+@pytest.mark.parametrize("charge", [0.0, constants.e, -2.0 * constants.e])
+def test_a_surface_without_a_current_emits_nothing(charge: float) -> None:
+    source = SurfaceSource(PLATE, current_density=0.0)
+    assert source.particle_rate(charge) == 0.0
+    assert Species(ndim=2, nvel=2, charge=charge).inject(source, 1.0) == 0
+
+
+@pytest.mark.parametrize("charge", [float("nan"), float("inf"), -float("inf")])
+def test_a_surface_refuses_a_charge_that_is_not_finite(charge: float) -> None:
+    source = SurfaceSource(PLATE, current_density=1.0)
+    species = Species(ndim=2, nvel=2, charge=charge)
+    for emit in (
+        lambda: emitted_charge(charge),
+        lambda: source.particle_rate(charge),
+        lambda: species.inject(source, 1.0e-19),
+    ):
+        with pytest.raises(ValueError, match="charge of a species must be finite"):
+            emit()
 
 
 def test_surface_emission_temperature_overrides_the_species_temperature() -> None:
@@ -1132,11 +1234,7 @@ def test_cylindrical_surface_emits_rings_with_an_azimuthal_velocity() -> None:
         sampled.sample_weighted(4, 1.0)
 
 
-# a cylinder of radius R and length L, and a cone of the same size, drawn mirrored
-R, L = 0.5, 2.0
-CYLINDER = [(0.0, -R), (L, -R), (L, R), (0.0, R)]
 CONE = [(0.0, -R), (L, 0.0), (0.0, R)]
-CYLINDER_AREA = 2 * np.pi * R * L + 2 * np.pi * R**2
 CONE_AREA = np.pi * R * np.hypot(R, L) + np.pi * R**2
 
 
@@ -1158,7 +1256,9 @@ def _revolved(vertices, **options) -> SurfaceSource:
 def test_the_ends_of_a_mirrored_polygon_emit(mirrored, half, area, ends, step) -> None:
     source = _revolved(mirrored[::step], offset=0.0, rng=3)
     assert source.total_area == pytest.approx(area, rel=1e-12)
-    assert source.rate == pytest.approx(area / constants.e, rel=1e-12)
+    assert source.particle_rate(constants.e) == pytest.approx(
+        area / constants.e, rel=1e-12
+    )
     assert _revolved(half[::step]).total_area == pytest.approx(area, rel=1e-12)
     num = 40_000
     (x, r), velocities = source.sample(num, 1.0)
@@ -1183,7 +1283,7 @@ def test_cylindrical_can_be_turned_off_again() -> None:
     starts, ends, _ = source.segments
     assert np.hypot(*(ends - starts).T).sum() == pytest.approx(length)
     source.cylindrical = False
-    assert source.rate == pytest.approx(length / constants.e)
+    assert source.particle_rate(constants.e) == pytest.approx(length / constants.e)
     (_, y), _ = source.sample(4000, 1.0)
     assert abs((y < 0.0).mean() - 0.5) < 4.0 * 0.5 / np.sqrt(4000)
 
@@ -1225,11 +1325,11 @@ def test_an_inverted_mirrored_polygon_emits_inwards() -> None:
 def test_a_surface_without_a_part_above_the_axis_is_refused(top: float) -> None:
     below = Polygon(vertices=[(0.0, -R), (L, -R), (L, top), (0.0, top)])
     source = SurfaceSource(below, 1.0, rng=1)
-    rate = source.rate
+    rate = source.particle_rate(constants.e)
     with pytest.raises(ValueError, match="above the axis"):
         source.cylindrical = True
     # as it was before
-    assert not source.cylindrical and source.rate == rate
+    assert not source.cylindrical and source.particle_rate(constants.e) == rate
     expected, _ = SurfaceSource(below, 1.0, rng=1).sample(100, 1.0)
     np.testing.assert_array_equal(source.sample(100, 1.0)[0], expected)
 
@@ -1360,10 +1460,14 @@ def test_a_sphere_emits_from_its_whole_surface_in_3d() -> None:
     assert np.all(outward > 0.0)
     source = SurfaceSource(sphere, current_density=2.0, offset=0.01, rng=4)
     assert source.total_area == pytest.approx(4.0 * np.pi * 0.25, rel=0.01)
-    assert source.rate == pytest.approx(2.0 * source.total_area / constants.e)
+    assert source.particle_rate(constants.e) == pytest.approx(
+        2.0 * source.total_area / constants.e
+    )
     assert source.triangles[0].shape[1:] == (3, 3)
     species = Species(ndim=3, nvel=3)
-    assert species.inject(source, 20_000.5 / source.rate) == 20_000
+    assert (
+        species.inject(source, 20_000.5 / source.particle_rate(constants.e)) == 20_000
+    )
     positions, velocities = species.positions, species.velocities
     radial = positions - centre[:, None]
     distance = np.linalg.norm(radial, axis=0)
@@ -1456,7 +1560,7 @@ def test_surface_source_with_sampling_preserves_the_emission() -> None:
         rng=5,
         sampling=ImportanceSampling(temperature_ratio=3.0, position_bias=bias),
     )
-    assert species.inject(source, 2.0e4 / source.rate) == 20_000
+    assert species.inject(source, 2.0e4 / source.particle_rate(constants.e)) == 20_000
     w, positions = species.weights, species.positions
     assert np.sum(w) == pytest.approx(2.0e4, rel=0.03)
     assert np.count_nonzero(positions[1] > 0.7) > 2 * np.count_nonzero(
@@ -1471,7 +1575,8 @@ def test_products_leave_the_nearest_face_along_its_normal() -> None:
     source = SurfaceConversionSource(
         _plasma_grid(), "ions", 0.5, domain_bounds=DOMAIN, offset=0.0, rng=1
     )
-    assert source.rate == 0.0 and not source.shares_flux
+    assert [source.particle_rate(q) for q in (constants.e, 0.0)] == [0.0, 0.0]
+    assert not source.shares_flux
     rng = np.random.default_rng(0)
     n = 4000
     impacts = np.vstack([np.full(n, 0.0081), rng.uniform(0.0002, 0.0018, n)])

@@ -139,6 +139,32 @@ class MarkerSpecies:
         return float(np.sqrt(constants.e * temperature_ev / self.mass))
 
 
+def emitted_charge(charge: float) -> float:
+    """Return the charge [C] that one particle carries in an emitted current.
+
+    It turns the current of a `SurfaceSource` into particles: ``|q|``, and the elementary
+    charge for a neutral species, whose current density then counts ``J / e`` particles.
+
+    Parameters
+    ----------
+    charge : float
+        The charge of the species [C], of either sign.
+
+    Returns
+    -------
+    float
+        A positive charge [C].
+
+    Raises
+    ------
+    ValueError
+        If the charge is NaN or infinite.
+    """
+    if not np.isfinite(charge):
+        raise ValueError(f"the charge of a species must be finite, got {charge}")
+    return abs(float(charge)) or constants.e
+
+
 def _empty(species: MarkerSpecies) -> tuple[Array, Array, Array]:
     """No markers, in the shapes of ``species``."""
     return (
@@ -1789,11 +1815,12 @@ def _reflect_at_axis(positions: np.ndarray, velocities: np.ndarray) -> None:
 
 @method(
     equations={
-        "markers": r"N^n = \left\lfloor \frac{J\, L_\mathrm{segments}\,\Delta t}{e\, w} + r^{n-1} \right\rfloor",
+        "markers": r"N^n = \left\lfloor \frac{J\, L_\mathrm{segments}\,\Delta t}{|q|\, w} + r^{n-1} \right\rfloor",
         "velocities": r"v_n = v_\mathrm{th}\sqrt{-2\ln(1 - u)} \text{ along the outward normal}, \qquad v_t \sim \mathcal{N}(0, v_\mathrm{th}^2)",
     },
     assumptions=(
         r"uniform over the selected segments (2D) or triangles of the marching-cubes surface (3D), starting `offset` outside the surface",
+        r"a neutral species is emitted at $J / e$ particles, as if $|q| = e$",
         r"`SurfaceConversionSource`: each absorbed projectile leaves as `conversion_yield` particles from the nearest segment (surface H$^-$ production)",
     ),
 )
@@ -1829,7 +1856,8 @@ class SurfaceSource(_CountedSource):
         The 2-D object (`object_surface_segments`) or 3-D shape
         (`object_surface_triangles`).
     current_density : float
-        The emitted current density [A/m^2].
+        The emitted current density [A/m^2], ``|q|`` times the particle flux; for a
+        neutral species ``e`` times it (`emitted_charge`).
     temperature_ev : float, optional
         The emission temperature [eV].
     select : callable, optional
@@ -2065,10 +2093,20 @@ class SurfaceSource(_CountedSource):
         """Return the emitted current density [A/m^2]."""
         return self._current_density
 
-    @property
-    def rate(self) -> float:
-        """Return the emitted particles per second (per metre of depth, or in total)."""
-        return self._current_density * self._total_extent / constants.e
+    def particle_rate(self, charge: float) -> float:
+        """Return the emitted particles per second (per metre of depth, or in total).
+
+        Parameters
+        ----------
+        charge : float
+            The charge of the emitted species [C] (`emitted_charge`).
+
+        Returns
+        -------
+        float
+            The particles per second of all ranks together.
+        """
+        return self._current_density * self._total_extent / emitted_charge(charge)
 
     @property
     def segments(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -2088,11 +2126,13 @@ class SurfaceSource(_CountedSource):
             raise ValueError("a 2-D surface has segments, not triangles")
         return self._triangles, self._normals
 
-    def markers_per_step(self, weight: float, dt: float) -> int:
+    def markers_per_step(self, charge: float, weight: float, dt: float) -> int:
         """Return the marker count of one step, carrying the fractional remainder.
 
         Parameters
         ----------
+        charge : float
+            The charge of the emitted species [C].
         weight : float
             Physical particles per marker.
         dt : float
@@ -2103,7 +2143,8 @@ class SurfaceSource(_CountedSource):
         int
             The number of markers.
         """
-        return self._count(self.rate * self._flux_fraction * dt / weight)
+        rate = self.particle_rate(charge)
+        return self._count(rate * self._flux_fraction * dt / weight)
 
     def sample(self, num: int, thermal_velocity: float) -> tuple[Array, Array]:
         """Return ``num`` positions ``(2, num)`` and velocities ``(2, num)``.
@@ -2195,7 +2236,7 @@ class SurfaceSource(_CountedSource):
             raise ValueError(
                 f"a SurfaceSource of a {self._ndim}-D object emits {self._ndim}-D species"
             )
-        num = self.markers_per_step(species.weight, dt)
+        num = self.markers_per_step(species.charge, species.weight, dt)
         if num == 0:
             return _empty(species)
         thermal_velocity = species.thermal_velocity_at(self._temperature_ev)
@@ -2303,9 +2344,8 @@ class SurfaceConversionSource(SurfaceSource):
         self.emitted = 0.0
         self.emitted_per_segment = np.zeros(self._starts.shape[0])
 
-    @property
-    def rate(self) -> float:
-        """Return 0: the emission follows the absorbed projectiles, not a rate."""
+    def particle_rate(self, charge: float) -> float:
+        """Return 0: the emission follows the absorbed projectiles, whatever ``charge``."""
         return 0.0
 
     def nearest_surface(self, positions: Array) -> tuple[np.ndarray, np.ndarray]:
@@ -2682,6 +2722,7 @@ __all__ = [
     "SurfaceSource",
     "UniformVolumeSource",
     "cosine_profile",
+    "emitted_charge",
     "object_surface_segments",
     "object_surface_triangles",
     "orthonormal_frame",
