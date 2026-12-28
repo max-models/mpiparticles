@@ -20,7 +20,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        # A pull request into devel runs the oldest and the newest Python; the push to devel after
+        # it, and everything that targets main, runs all of them.
+        python-version: ${{ fromJSON(github.event_name == 'pull_request' && github.base_ref != 'main' && '["3.10", "3.13"]' || '["3.10", "3.11", "3.12", "3.13"]') }}
         mpi: [false]
         # the tests that launch mpiexec are skipped without mpi4py
         include:
