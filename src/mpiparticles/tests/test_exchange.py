@@ -235,7 +235,7 @@ def test_a_leaver_mask_flags_only_alive_rows():
     assert host(_flagged(store, mask)).tolist() == [0, 2, 4]
     with pytest.raises(ValueError, match="leaver mask"):
         _flagged(store, xp.asarray(np.ones(4, dtype=bool)))
-    with pytest.raises(ValueError, match="leaver mask"):
+    with pytest.raises(ValueError, match="leaver rows"):
         _flagged(store, xp.asarray(np.ones(5, dtype=np.int64)))
 
 
