@@ -648,6 +648,21 @@ def main() -> None:
     total_flagged = COMM.allreduce(sent)
     assert total_flagged == COMM.allreduce(received) and total_flagged > 0
 
+    # the leavers as rows: the same markers move; no rows for a rank whose markers rest
+    moved = flagged.length
+    if RANK % 2:
+        flagged.positions[:, :moved] = xp.asarray(
+            rng.uniform(0.0, 1.0, size=(2, moved))
+        )
+        rows = xp.nonzero(~deco.owned_mask(flagged.positions[:, :moved]))[0]
+    else:
+        rows = xp.zeros(0, dtype=xp.int64)
+    expected_sent = int(xp.count_nonzero(flagged.alive[rows]))
+    flagged_positions = positions_by_id(flagged)
+    sent, received = migrate(flagged, deco, leavers=rows)
+    assert sent == expected_sent
+    check_state(flagged, deco, flagged_ids, expected_positions=flagged_positions)
+
     # float32 markers: the id bits take two float32 columns and stay exact
     first = (2**60 // SIZE) * SIZE + RANK
     narrow = ParticleStore(

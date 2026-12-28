@@ -6,6 +6,9 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- `migrate(..., leavers=rows)` and `migrate_all`: the leavers can be given as rows in increasing order
+  instead of a mask over all markers. A species that did not move passes no rows, and its markers are
+  not looked at.
 - `ParticleStore(double_buffer=True)`: a sort on the GPU writes the markers into a second set of
   the arrays and swaps the two, for twice the marker memory: 13 to 16 % less time for 4 million
   markers, about the same for 1 million. Every sort then makes the views taken before it stale.
