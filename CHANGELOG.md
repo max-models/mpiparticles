@@ -6,6 +6,11 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed
+- `ParticleStore` remembers the number of its alive markers until a call changes it, so on a GPU
+  `num_alive`, `compact`, `sort_by_key`, the `active_*` methods and their setters no longer wait
+  for the device to count the flags. Reading the public `alive` turns this off until the storage
+  is replaced, as its flags may be written. `migrate` on one rank without leavers returns before
+  the exchange.
 - On the GPU `ParticleStore.compact` returns at once when no marker is dead (it gathered every
   row), and `sort_by_key` puts integer keys in the narrowest type that holds their range from
   500,000 markers on, so the radix sort takes fewer passes; the order is the same.

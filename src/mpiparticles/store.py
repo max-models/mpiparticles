@@ -116,23 +116,28 @@ class _HostCopies:
         return result
 
 
-def _columns(array: Array, mask: Array, copies: _HostCopies | None = None) -> Array:
+def _whole_copy(array: Array, copies: _HostCopies) -> Array:
+    """Return a C-contiguous copy of ``array``, on the host in a reused buffer."""
+    if type(array) is np.ndarray:
+        return copies.copy(array)
+    return array.copy(order="C")
+
+
+def _columns(array: Array, mask: Array | None, copies: _HostCopies) -> Array:
     """Return the marker columns where ``mask`` is True of a ``(ncomp, N)`` array.
 
     ``array[:, mask]`` comes back Fortran-ordered, which compiled kernels refuse;
-    ``compress`` gives a C-contiguous copy. When every marker is alive a C-contiguous
-    copy is cheaper than ``compress``'s mask pass and gives the same result.
+    ``compress`` gives a C-contiguous copy. When every marker is alive (``mask`` is None)
+    a C-contiguous copy is cheaper than the mask pass and gives the same result.
     """
-    if type(array) is np.ndarray and bool(mask.all()):
-        return array.copy() if copies is None else copies.copy(array)
+    if mask is None:
+        return _whole_copy(array, copies)
     return xp.get_array_module(array).compress(mask, array, axis=1)
 
 
-def _alive(values: Array, mask: Array, copies: _HostCopies | None = None) -> Array:
-    """Return the alive entries of a 1-D column, copying all of it when none is dead."""
-    if type(values) is np.ndarray and bool(mask.all()):
-        return values.copy() if copies is None else copies.copy(values)
-    return values[mask]
+def _alive(values: Array, mask: Array | None, copies: _HostCopies) -> Array:
+    """Return the alive entries of a 1-D column, all of them when ``mask`` is None."""
+    return _whole_copy(values, copies) if mask is None else values[mask]
 
 
 @dataclass(frozen=True)
@@ -271,6 +276,8 @@ class ParticleStore:
         self._velocities = xp.zeros((self._nvel, capacity), dtype=self._dtype)
         self._weights = xp.ones(capacity, dtype=self._dtype)
         self._alive = xp.zeros(capacity, dtype=bool)
+        # new flags, which nobody outside the store holds yet
+        self._alive_shared = False
         self._ids = xp.zeros(capacity, dtype=xp.int64) if self._tracks_ids else None
         self._extra = (
             xp.zeros((len(self._extra_names), capacity), dtype=self._dtype)
@@ -304,6 +311,8 @@ class ParticleStore:
         self._tracks_ids = bool(track_ids)
         self._extra_names = _extra_names(extra)
         self._host_copies = _HostCopies()
+        #: The number of alive markers, or None when it has to be counted.
+        self._known_alive: int | None = 0
         self._allocate(int(capacity))
 
     # -- sizes and storage --------------------------------------------------
@@ -333,10 +342,33 @@ class ParticleStore:
         """Return the number of columns of the storage arrays."""
         return int(self._alive.shape[0])
 
+    def _remember_alive(self, count: int | None) -> None:
+        """Remember the number of alive markers, unless others can write the flags."""
+        self._known_alive = None if self._alive_shared else count
+
     @property
     def num_alive(self) -> int:
-        """Return the number of alive markers."""
-        return int(xp.count_nonzero(self._alive[: self._length]))
+        """Return the number of alive markers.
+
+        Remembered until a call changes the flags, as counting them on a GPU waits for
+        it. Once :attr:`alive` was read the flags are counted every time (see there).
+        """
+        if self._known_alive is None:
+            count = int(xp.count_nonzero(self._alive[: self._length]))
+            self._remember_alive(count)
+            return count
+        return self._known_alive
+
+    def _dead_mask(self) -> Array | None:
+        """Return the ``alive`` flags of the rows in use, or None when none is dead.
+
+        On the host the flags are looked at when the count is not known. On a device that
+        would wait for it, so there the flags are returned: a mask pass is cheaper.
+        """
+        alive = self._alive[: self._length]
+        if self._known_alive is None and type(alive) is np.ndarray:
+            return None if bool(alive.all()) else alive
+        return None if self._known_alive == self._length else alive
 
     @property
     def id_allocator(self) -> IdAllocator:
@@ -397,7 +429,15 @@ class ParticleStore:
 
     @property
     def alive(self) -> Array:
-        """Return the whole ``alive`` flags, ``(capacity,)`` bool, not sliced."""
+        """Return the whole ``alive`` flags, ``(capacity,)`` bool, not sliced.
+
+        They may be written. The store cannot see such a write, so after the first read
+        of this property it counts the flags wherever it needs their number, until the
+        storage is replaced (:meth:`reserve`, a sort that shrinks it). On a GPU each count
+        waits for the device: a loop that needs only the number takes ``num_alive``.
+        """
+        self._alive_shared = True
+        self._known_alive = None
         return self._alive
 
     @property
@@ -521,7 +561,11 @@ class ParticleStore:
         ids: Array | None,
         extra: Array | None = None,
     ) -> None:
-        """Write already-validated alive marker data into existing ``rows``."""
+        """Write already-validated alive marker data into existing ``rows``.
+
+        The remembered number of alive markers stays: the caller changes it when a row
+        was dead or new.
+        """
         self._positions[:, rows] = positions
         self._velocities[:, rows] = velocities
         self._weights[rows] = weights
@@ -545,6 +589,14 @@ class ParticleStore:
         rows = slice(self._length, self._length + count)
         self._write_rows(rows, positions, velocities, weights, ids, extra)
         self._length += count
+        if self._known_alive is not None:
+            self._known_alive += count
+
+    def _kill_rows(self, rows: Array) -> None:
+        """Mark the distinct ``rows``, all of them alive, as dead."""
+        self._alive[rows] = False
+        if self._known_alive is not None:
+            self._known_alive -= int(rows.shape[0])
 
     # -- adding and removing --------------------------------------------------
 
@@ -686,6 +738,8 @@ class ParticleStore:
             raise ValueError(f"rows must be below length {self._length}")
         if ids is not None:
             self._allocator.advance_past(ids)
+        if self._known_alive != self._length:  # some of the rows may be dead
+            self._known_alive = None
         self._write_rows(rows, positions, velocities, weights, ids, extra_rows)
 
     def deactivate(self, mask: Array) -> None:
@@ -698,6 +752,7 @@ class ParticleStore:
             raise ValueError(
                 f"mask must have shape ({self._length},), got {mask.shape}"
             )
+        self._known_alive = None
         self._alive[: self._length] &= ~mask
 
     def _clear_rows(self, start: int, stop: int) -> None:
@@ -716,21 +771,35 @@ class ParticleStore:
         if not 0 <= index < self._length:
             raise IndexError("marker index out of range")
         stop = self._length
+        # the row removed is alive for certain only when no row is dead
+        known = stop - 1 if self._known_alive == stop else None
         for array in self._fields():
             array[..., index : stop - 1] = array[..., index + 1 : stop].copy()
         self._clear_rows(stop - 1, stop)
         self._length -= 1
+        self._remember_alive(known)
 
     def clear(self) -> None:
         """Remove all markers; the id counter keeps running (ids are never reused)."""
         self._clear_rows(0, self._length)
         self._length = 0
+        self._remember_alive(0)
 
     def _keep_first(self, count: int, start: int = 0) -> None:
         """Keep the first ``count`` columns, those from ``start`` on alive, and clear the rest."""
         self._alive[start:count] = True
         self._clear_rows(count, self._length)
         self._length = count
+        if start == 0:  # else as many are alive as before: only dead rows went
+            self._remember_alive(count)
+
+    def _none_dead(self, start: int = 0) -> bool:
+        """Return whether every row from ``start`` on is alive."""
+        if self._known_alive == self._length:
+            return True
+        if start == 0:
+            return self.num_alive == self._length
+        return bool(self._alive[start : self._length].all())
 
     @sp.profile("mpiparticles.compact", tags=PROFILE_TAGS)
     def compact(self, start: int = 0) -> None:
@@ -749,7 +818,7 @@ class ParticleStore:
             # Load the kernel even when there is nothing to move, so a later first
             # compaction does not pay for its load.
             cast(Any, COMPACT_ROWS.host_kernel.kernel).selected()
-            if bool(self._alive[start:end].all()):
+            if self._none_dead(start):
                 return
             out = np.empty(1, dtype=np.int64)
             COMPACT_ROWS(
@@ -765,7 +834,7 @@ class ParticleStore:
             )
             count = int(out[0])
         else:
-            if bool(self._alive[start:end].all()):
+            if self._none_dead(start):
                 return
             count = xp.algorithms.compact_by_mask(
                 self._alive[start:end],
@@ -792,7 +861,7 @@ class ParticleStore:
         """Return the number of alive markers and their stable order by ``keys``."""
         end = self._length
         alive = self._alive[:end]
-        count = int(xp.count_nonzero(alive))
+        count = self.num_alive
         if count == 0:
             return 0, None
         device = type(self._positions) is not np.ndarray
@@ -817,7 +886,7 @@ class ParticleStore:
         if type(self._positions) is not np.ndarray or keys.dtype.kind not in "iu":
             return None
         alive = self._alive[: self._length]
-        active = keys if bool(alive.all()) else keys[alive]
+        active = keys if self._none_dead() else keys[alive]
         if active.size == 0:
             return 0
         low = int(active.min())
@@ -953,7 +1022,7 @@ class ParticleStore:
                 dense = self._dense_key_count(keys) if end else None
                 if dense is not None:
                     _, order = self._counting_sort(keys, dense)
-                    count = int(xp.count_nonzero(self._alive[:end]))
+                    count = self.num_alive
                 else:
                     count, order = self._argsort_alive(keys)
             else:
@@ -976,32 +1045,24 @@ class ParticleStore:
     def active_positions(self) -> Array:
         """Return a copy of the positions of the alive markers, ``(ndim, n)``."""
         return _columns(
-            self._positions[:, : self._length],
-            self._alive[: self._length],
-            self._host_copies,
+            self._positions[:, : self._length], self._dead_mask(), self._host_copies
         )
 
     def active_velocities(self) -> Array:
         """Return a copy of the velocities of the alive markers, ``(nvel, n)``."""
         return _columns(
-            self._velocities[:, : self._length],
-            self._alive[: self._length],
-            self._host_copies,
+            self._velocities[:, : self._length], self._dead_mask(), self._host_copies
         )
 
     def active_weights(self) -> Array:
         """Return a copy of the weights of the alive markers, ``(n,)``."""
         return _alive(
-            self._weights[: self._length],
-            self._alive[: self._length],
-            self._host_copies,
+            self._weights[: self._length], self._dead_mask(), self._host_copies
         )
 
     def active_ids(self) -> Array:
         """Return a copy of the ids of the alive markers, ``(n,)`` (see :attr:`ids`)."""
-        return _alive(
-            self.ids[: self._length], self._alive[: self._length], self._host_copies
-        )
+        return _alive(self.ids[: self._length], self._dead_mask(), self._host_copies)
 
     def active_extra(self, name: str) -> Array:
         """Return a copy of the extra column ``name`` of the alive markers.
@@ -1017,22 +1078,26 @@ class ParticleStore:
             The values, in storage order.
         """
         return _alive(
-            self.extra(name)[: self._length],
-            self._alive[: self._length],
-            self._host_copies,
+            self.extra(name)[: self._length], self._dead_mask(), self._host_copies
         )
 
     def set_active_positions(self, positions: Array) -> None:
         """Set the positions of the alive markers from ``(ndim, num_alive)``."""
-        self._positions[:, : self._length][:, self._alive[: self._length]] = positions
+        mask = self._dead_mask()
+        rows = slice(None) if mask is None else mask
+        self._positions[:, : self._length][:, rows] = positions
 
     def set_active_velocities(self, velocities: Array) -> None:
         """Set the velocities of the alive markers from ``(nvel, num_alive)``."""
-        self._velocities[:, : self._length][:, self._alive[: self._length]] = velocities
+        mask = self._dead_mask()
+        rows = slice(None) if mask is None else mask
+        self._velocities[:, : self._length][:, rows] = velocities
 
     def set_active_weights(self, weights: Array) -> None:
         """Set the weights of the alive markers from ``(num_alive,)``."""
-        self._weights[: self._length][self._alive[: self._length]] = weights
+        mask = self._dead_mask()
+        rows = slice(None) if mask is None else mask
+        self._weights[: self._length][rows] = weights
 
     # -- checkpointing --------------------------------------------------------
 
@@ -1069,6 +1134,7 @@ class ParticleStore:
         with sp.region("mpiparticles.restore", tags=PROFILE_TAGS):
             end = snapshot.length
             self.reserve(end)
+            self._known_alive = None
             self._clear_rows(0, self._length)
             self._positions[:, :end] = snapshot.positions
             self._velocities[:, :end] = snapshot.velocities
