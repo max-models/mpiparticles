@@ -83,6 +83,17 @@ is gone (at most four kept), so repeated calls avoid fresh page faults while eac
 stays independent; `set_active_positions`, `set_active_velocities` and `set_active_weights` write
 them back.
 
+`num_alive` is remembered between the calls that change it. The flags of `store.alive` may be written
+directly, which the store cannot see: once `store.alive` was read, the store counts the flags wherever
+it needs their number, until its storage is replaced (`reserve`, a sort that shrinks it). On a GPU
+every count waits for the device, so a loop that stays there uses `num_alive`, `deactivate` and the
+`active_*` methods and leaves `store.alive` alone.
+
+```python
+store.deactivate(lost)  # the store knows that the number changes
+flags = store.alive  # from here on it counts
+```
+
 ## Checkpoints
 
 `snapshot()` returns a `StoreSnapshot`: a copy of every column in use, alive or dead, and the id
@@ -152,7 +163,7 @@ the store is used, because its methods make their temporary arrays there too.
 | `sort_by_key(keys)`             | compiled radix argsort + one `sort_rows` pass (dense key range: counting sort) | radix sort on the GPU |
 | `sort_by_key(keys, num_keys=n)` | compiled counting sort + `sort_rows` | radix sort with the narrowest key type      |
 | `starts` of the sort            | NumPy array                    | NumPy array, copied from the GPU            |
-| `num_alive`                     | counts the `alive` flags       | the same, and waits for the GPU             |
+| `num_alive`                     | remembered, or counts `alive`  | the same; a count waits for the GPU         |
 
 :::note[How far this is tested]
 The CI has no GPU: it runs the sorts on a stand-in for CuPy that computes on the CPU. On one NVIDIA GPU

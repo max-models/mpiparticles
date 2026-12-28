@@ -215,7 +215,7 @@ def guiding_centre_push(
     if length == 0:
         return
     module = xp.get_array_module(store.positions)
-    rows = module.nonzero(store.alive[:length])[0]
+    rows = module.nonzero(store._alive[:length])[0]
     if rows.size == 0:
         return
     positions = _step_array(store.positions[:, rows], module, store.positions.dtype)

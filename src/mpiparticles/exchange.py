@@ -25,7 +25,7 @@ def _leavers(
     if end <= start:
         return xp.zeros(0, dtype=xp.int64)
     owned = decomposition.owned_mask(store.positions[:, start:end])
-    alive = store.alive[start:end]
+    alive = store._alive[start:end]
     if type(store._positions) is np.ndarray and bool(alive.all()):
         leaving = xp.nonzero(~owned)[0]
     else:
@@ -49,7 +49,7 @@ def _checked_mask(store: ParticleStore, mask: Array) -> Array:
 def _flagged(store: ParticleStore, mask: Array) -> Array:
     """Return the indices of the alive markers a push flagged as leaving this rank."""
     mask = _checked_mask(store, mask)
-    return xp.nonzero(store.alive[: store.length] & mask)[0]
+    return xp.nonzero(store._alive[: store.length] & mask)[0]
 
 
 @sp.profile("mpiparticles.migrate.place", tags=PROFILE_TAGS)
@@ -90,7 +90,7 @@ def _place_arrivals(
             None if arrived_extra is None else arrived_extra[:, :filled],
         )
     if count > filled:
-        store._alive[leaving[filled:]] = False
+        store._kill_rows(leaving[filled:])
     if received > filled:
         extra = columns[:, filled:]
         store._append_rows(
@@ -265,6 +265,8 @@ def _migrate(
         for index, store in enumerate(stores)
     ]
     total_markers = sum(int(leaving.size) for leaving in leavings)
+    if decomposition.size == 1 and total_markers == 0:
+        return [(0, 0)] * len(stores)  # nothing leaves, so nothing arrives
     destinations = xp.empty(total_markers, dtype=xp.int64)
     columns = xp.empty((width, total_markers), dtype=dtype)
     start = 0
