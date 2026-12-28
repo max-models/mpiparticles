@@ -34,9 +34,19 @@ def _leavers(
 
 
 def _checked_mask(store: ParticleStore, mask: Array) -> Array:
-    """Return ``mask`` as a backend bool array over the store, or raise."""
+    """Return ``mask``, a bool per stored row or the rows themselves, on the backend, or raise."""
     end = store.length
     mask = xp.asarray(mask)
+    if mask.dtype.kind == "i" and mask.ndim == 1:
+        if mask.shape[0] and not (
+            0 <= int(mask[0])
+            and int(mask[-1]) < end
+            and bool((mask[1:] > mask[:-1]).all())
+        ):
+            raise ValueError(
+                f"leaver rows must be increasing rows of the store, from 0 to {end - 1}"
+            )
+        return mask
     if mask.shape != (end,) or mask.dtype.kind != "b":
         raise ValueError(
             f"a leaver mask must be {end} bools (the store's length), got "
@@ -66,6 +76,8 @@ def _true_rows(mask: np.ndarray) -> np.ndarray:
 def _flagged(store: ParticleStore, mask: Array) -> Array:
     """Return the indices of the alive markers a push flagged as leaving this rank."""
     mask = _checked_mask(store, mask)
+    if mask.dtype.kind == "i":
+        return mask[store._alive[mask]] if mask.shape[0] else mask
     if type(mask) is not np.ndarray:
         return xp.nonzero(store._alive[: store.length] & mask)[0]
     rows = _true_rows(mask)
@@ -371,13 +383,13 @@ def migrate(
         This rank's markers.
     decomposition : Decomposition
         Which rank owns which position.
-    leavers : array of bool, optional
-        A mask over the stored rows, True for the alive markers the last push
-        left outside this rank's block (the leaver flag of a push kernel):
-        the migration then takes the leaver rows from the mask instead of testing
-        every marker against the decomposition. Dead markers are never sent,
-        whatever the mask says. A mask of the wrong shape or dtype (or a wrong
-        number of masks in :func:`migrate_all`) raises on every rank of a
+    leavers : array of bool or int, optional
+        The alive markers the last push left outside this rank's block (the leaver flag
+        of a push kernel): a mask over the stored rows, or those rows in increasing order
+        (none for markers that did not move, which then cost nothing). The migration
+        takes the leavers from it instead of testing every marker against the
+        decomposition. Dead markers are never sent, whatever it says. A wrong shape,
+        dtype or row (or a wrong number of entries in :func:`migrate_all`) raises on every rank of a
         multi-rank decomposition. Default: test with ``decomposition.owned_mask``.
 
     Returns
@@ -410,8 +422,8 @@ def migrate_all(
         This rank's stores, the same number and order on every rank.
     decomposition : Decomposition
         Which rank owns which position, the same for every store.
-    leavers : sequence of arrays of bool, optional
-        Per store, the leaver mask of its last push (``None`` for a store
+    leavers : sequence of arrays of bool or int, optional
+        Per store, the leavers of its last push as in :func:`migrate` (``None`` for a store
         without one, which is tested with ``owned_mask`` as in :func:`migrate`).
 
     Returns

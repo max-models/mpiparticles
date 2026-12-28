@@ -255,8 +255,11 @@ def test_leaver_masks_are_checked_against_the_stores():
         migrate_all(stores, deco, leavers=[None])
     with pytest.raises(ValueError, match="leaver mask"):
         migrate_all(stores, deco, leavers=[xp.zeros(4, dtype=bool), None])
+    for rows in ([1, 1, 1], [0, 3], [-1, 0], [2, 0]):
+        with pytest.raises(ValueError, match="leaver rows"):
+            migrate_all(stores, deco, leavers=[xp.asarray(rows, dtype=xp.int64), None])
     with pytest.raises(ValueError, match="leaver mask"):
-        migrate_all(stores, deco, leavers=[xp.ones(3, dtype=xp.int64), None])
+        migrate_all(stores, deco, leavers=[xp.ones(3), None])
     assert migrate_all(stores, deco, leavers=[xp.zeros(3, dtype=bool), None]) == [
         (0, 0),
         (0, 0),
@@ -315,6 +318,15 @@ def test_a_strided_leaver_mask_is_read_without_copying():
     mask = base[::2]  # non-contiguous view, length 4, [False, True, False, True]
     assert not mask.flags.c_contiguous
     assert host(_flagged(store, xp.asarray(mask))).tolist() == [1, 3]
+
+
+def test_leavers_given_as_rows_are_the_alive_ones():
+    store = make_store(4)
+    dead = np.array([False, True, False, False])
+    store.deactivate(xp.asarray(dead))
+    rows = xp.asarray([1, 3], dtype=xp.int64)
+    assert host(_flagged(store, rows)).tolist() == [3]
+    assert _flagged(store, xp.zeros(0, dtype=xp.int64)).shape == (0,)
 
 
 def test_migration_reads_non_contiguous_store_slices():

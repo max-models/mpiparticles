@@ -72,6 +72,10 @@ counts and the scalar id counter update reach the host (see `mpiarray.migrate` f
 handling). A mask of the wrong shape or dtype, or a wrong number of masks in `migrate_all`, raises
 `ValueError` on every rank, including on a single rank.
 
+`leavers` can also be the rows themselves, integers in increasing order. An empty array says that no
+marker left, for a species that did not move: the migration then does not read its markers at all,
+and the rank still takes part in the exchange.
+
 ### Several stores in one exchange
 
 ```python
