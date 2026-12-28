@@ -6,6 +6,9 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed
+- On the GPU `ParticleStore.compact` returns at once when no marker is dead (it gathered every
+  row), and `sort_by_key` puts integer keys in the narrowest type that holds their range from
+  500,000 markers on, so the radix sort takes fewer passes; the order is the same.
 - `SurfaceSource` divides its current density by the charge of the emitted species, as the plane
   sources do, instead of by e: a species of charge 2e emitted twice the current asked for. A
   neutral species still leaves at `J / e` particles (`emitted_charge`). `particle_rate(charge)`

@@ -29,6 +29,9 @@ GROWTH = 1.25
 SHRINK_ABOVE = 2.0
 #: The smallest capacity a sort shrinks to.
 MIN_CAPACITY = 16
+#: From this many markers on, a sort on the GPU first puts integer keys in the narrowest
+#: type that holds them. Finding their range costs about 0.06 ms, more than it saves below.
+NARROW_KEYS_FROM = 1 << 19
 
 #: What the compaction kernel takes for the ids of a store that keeps none: a compiled
 #: kernel refuses an empty array.
@@ -165,6 +168,36 @@ def _narrowest_key_dtype(num_keys: int) -> np.dtype:
         if num_keys <= np.iinfo(dtype).max:
             return np.dtype(dtype)
     return np.dtype(np.int64)
+
+
+def _narrow_keys(keys: Array, alive: Array | None) -> Array | None:
+    """Return integer ``keys`` in a narrower type with the same order, or None.
+
+    The radix sort of a GPU takes one pass per byte of the type, whatever the values are.
+    The keys are shifted by the smallest one where only that makes them fit. With
+    ``alive`` (None: all are) the dead markers get one key behind the others.
+    """
+    limits = np.iinfo(keys.dtype)
+    ends = (
+        (keys, keys)
+        if alive is None
+        else (xp.where(alive, keys, limits.max), xp.where(alive, keys, limits.min))
+    )
+    # one copy to the host; Python integers, as high - low may not fit in the type
+    low, high = xp.to_numpy(xp.stack([ends[0].min(), ends[1].max()])).tolist()
+    shift = 0
+    narrow = _narrowest_key_dtype(high + 1)
+    if low < 0 or _narrowest_key_dtype(high - low + 1).itemsize < narrow.itemsize:
+        shift = low
+        narrow = _narrowest_key_dtype(high - low + 1)
+    if narrow.itemsize >= keys.dtype.itemsize:
+        return None
+    if shift:
+        keys = keys - keys.dtype.type(shift)
+    keys = keys.astype(narrow, copy=False)
+    if alive is None:
+        return keys
+    return xp.where(alive, keys, narrow.type(high - shift + 1))
 
 
 def _extra_names(names: Iterable[str]) -> tuple[str, ...]:
@@ -732,6 +765,8 @@ class ParticleStore:
             )
             count = int(out[0])
         else:
+            if bool(self._alive[start:end].all()):
+                return
             count = xp.algorithms.compact_by_mask(
                 self._alive[start:end],
                 *(row[..., start:end] for row in self._marker_fields()),
@@ -760,6 +795,11 @@ class ParticleStore:
         count = int(xp.count_nonzero(alive))
         if count == 0:
             return 0, None
+        device = type(self._positions) is not np.ndarray
+        if device and keys.dtype.kind in "iu" and end >= NARROW_KEYS_FROM:
+            narrow = _narrow_keys(keys, None if count == end else alive)
+            if narrow is not None:
+                return count, xp.argsort(narrow, kind="stable")
         if count < end:
             top = keys[alive].max()
             if keys.dtype.kind in "iu" and top < xp.iinfo(keys.dtype).max:
@@ -768,6 +808,8 @@ class ParticleStore:
             else:
                 keys = keys[alive]
                 self.compact()
+        if device:  # the order alone: `xp.algorithms.sort_by_key` gathers the keys too
+            return count, xp.argsort(keys, kind="stable")
         return count, xp.algorithms.sort_by_key(keys)[1]
 
     def _dense_key_count(self, keys: Array) -> int | None:

@@ -681,3 +681,124 @@ def test_large_active_copies_reuse_collected_buffers_only():
         weights[...] = 7.0
         del weights
     assert sum(map(len, store._host_copies._free.values())) <= 4
+
+
+DEVICE_SORT_CHECK = """
+import numpy as np
+import cupy
+import cunumpy as xp
+from mpiparticles import ParticleStore, store as module
+
+rng = np.random.default_rng(11)
+n = 600
+big, small = np.iinfo(np.int64).max, np.iinfo(np.int64).min
+
+
+def between(low, high, dtype=np.int64):
+    keys = rng.integers(low, high, n, dtype=dtype, endpoint=True)
+    keys[:2] = low, high
+    return keys
+
+
+cases = {
+    "outside the domain": (between(-1, 9), np.uint8),
+    "all outside": (np.full(n, -1), np.uint8),
+    "254 and the dead key": (between(0, 254), np.uint8),
+    "255": (between(0, 255), np.uint16),
+    "2^16 - 2": (between(0, 2**16 - 2), np.uint16),
+    "2^16 - 1": (between(0, 2**16 - 1), np.uint32),
+    "2^32 - 2": (between(0, 2**32 - 2), np.uint32),
+    "2^32 - 1": (between(0, 2**32 - 1), None),
+    "far from zero": (between(2**50, 2**50 + 300), np.uint16),
+    "far below zero": (between(small, small + 200), np.uint8),
+    "both ends of int64": (between(small, big), None),
+    "int32": (between(-(2**31), -(2**31) + 100, np.int32), np.uint8),
+    "int32, both ends": (between(-(2**31), 2**31 - 1, np.int32), None),
+    "int8, both ends": (between(-128, 127, np.int8), None),
+    "uint64": (between(2**64 - 50, 2**64 - 1, np.uint64), np.uint8),
+    "float": (rng.normal(size=n), None),
+}
+for threshold in (0, 10**9):
+    module.NARROW_KEYS_FROM = threshold
+    for name, (keys, narrow) in cases.items():
+        if keys.dtype.kind != "f":
+            found = module._narrow_keys(cupy.asarray(keys), None)
+            assert (None if found is None else found.dtype) == narrow, name
+        for fraction in (0.0, 0.3, 1.0):
+            dead = rng.random(n) < fraction
+            alive = np.flatnonzero(~dead)
+            order = alive[np.argsort(keys[alive], kind="stable")]
+            fields = rng.random((6, n))
+            store = ParticleStore(2, 3, capacity=n + 9, extra=("mass",))
+            store.add(cupy.asarray(fields[:2]), cupy.asarray(fields[2:5]),
+                      cupy.asarray(fields[5]),
+                      extra={"mass": cupy.asarray(fields[0] + 7)})
+            ids = cupy.asnumpy(store.ids[:n])
+            store.deactivate(cupy.asarray(dead))
+            assert store.sort_by_key(cupy.asarray(keys)) is None
+            count = store.length
+            assert count == store.num_alive == alive.size, name
+            stored = np.vstack([cupy.asnumpy(row[:, :count])
+                                for row in (store.positions, store.velocities)]
+                               + [cupy.asnumpy(store.weights[:count])[None]])
+            assert np.array_equal(stored, fields[:, order]), name
+            assert np.array_equal(cupy.asnumpy(store.ids[:count]), ids[order]), name
+            assert np.array_equal(
+                cupy.asnumpy(store.extra("mass")[:count]), fields[0, order] + 7), name
+
+# compact: a call without a dead marker gathers nothing
+gathered = []
+original = xp.algorithms.compact_by_mask
+xp.algorithms.compact_by_mask = lambda *a, **k: gathered.append(1) or original(*a, **k)
+for start in (0, 5):
+    for dead in ([], [2], [7, 20], range(30), range(5, 30)):
+        store = ParticleStore(1, 1, capacity=40)
+        x = rng.random((1, 30))
+        store.add(cupy.asarray(x), cupy.asarray(x + 1))
+        ids = cupy.asnumpy(store.ids[:30])
+        mask = np.zeros(30, dtype=bool)
+        mask[list(dead)] = True
+        store.deactivate(cupy.asarray(mask))
+        kept = np.flatnonzero(~mask | (np.arange(30) < start))
+        gathered.clear()
+        store.compact(start)
+        assert len(gathered) == int(mask[start:].any()), (start, dead)
+        assert store.length == kept.size
+        assert np.array_equal(cupy.asnumpy(store.positions[:, : kept.size]), x[:, kept])
+        assert np.array_equal(
+            cupy.asnumpy(store.velocities[:, : kept.size]), x[:, kept] + 1)
+        assert np.array_equal(cupy.asnumpy(store.ids[: kept.size]), ids[kept])
+        assert np.array_equal(cupy.asnumpy(store.alive[: kept.size]), ~mask[kept])
+xp.algorithms.compact_by_mask = original
+empty = ParticleStore(1, 1)
+empty.compact()
+empty.sort_by_key(cupy.zeros(0, dtype=np.int64))
+assert empty.length == 0
+"""
+
+
+def test_the_device_sort_and_compaction_match_the_host_order():
+    from cunumpy.kernel_testing import run_in_fake_cupy_subprocess
+
+    body = textwrap.indent(DEVICE_SORT_CHECK, "    ")
+    run_in_fake_cupy_subprocess(
+        "from cunumpy.kernel_testing import fake_cupy_session\n"
+        f"with fake_cupy_session():\n{body}",
+        timeout=600,
+    )
+
+
+def test_the_device_sort_and_compaction_match_the_host_order_on_a_gpu():
+    cupy = pytest.importorskip("cupy")
+    try:
+        cupy.cuda.runtime.getDeviceCount()
+    except cupy.cuda.runtime.CUDARuntimeError:
+        pytest.skip("no CUDA device")
+    from mpiparticles import store
+
+    threshold = store.NARROW_KEYS_FROM
+    try:
+        with xp.use_backend("cupy"):
+            exec(compile(DEVICE_SORT_CHECK, "device_sort", "exec"), {})
+    finally:
+        store.NARROW_KEYS_FROM = threshold
