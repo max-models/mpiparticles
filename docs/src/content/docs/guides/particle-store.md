@@ -74,6 +74,24 @@ On the host, one compiled `sort_rows` call reorders every field in place: positi
 velocities, weights, ids and all extra rows, on the OpenMP threads. A sort that leaves the
 capacity above twice the length gives storage back. Take the views again after a sort.
 
+On a GPU the fields are reordered in place too, one row at a time through a scratch row of at most
+8 bytes per marker. `ParticleStore(..., double_buffer=True)` writes them into a second set of the
+arrays instead and swaps the two:
+
+```python
+store = ParticleStore(ndim=2, nvel=3, double_buffer=True)
+```
+
+- **It is faster for many markers.** On an RTX PRO 4000 laptop GPU a sort by cell of 4 million
+  markers in 2D took 2.70 instead of 3.16 ms, one of 1 million 0.50 instead of 0.52 ms in 2D and
+  0.61 ms either way in 3D.
+- **It takes twice the marker memory** from the first sort on (the flags `alive` are not doubled).
+- **Every sort makes earlier views stale**, not only one that shrinks the storage: a view of
+  `positions`, `velocities`, `weights`, `ids` or an extra column then shows the old order, what is
+  written into it is lost, and the next sort overwrites it. Views of `alive` stay valid.
+
+It is off by default and has no effect on NumPy storage.
+
 ## Alive markers
 
 `active_positions()`, `active_velocities()`, `active_weights()` and `active_ids()` return copies of
@@ -162,6 +180,7 @@ the store is used, because its methods make their temporary arrays there too.
 | `compact`                       | compiled kernel, in place      | boolean selection on the GPU                |
 | `sort_by_key(keys)`             | compiled radix argsort + one `sort_rows` pass (dense key range: counting sort) | radix sort on the GPU |
 | `sort_by_key(keys, num_keys=n)` | compiled counting sort + `sort_rows` | radix sort with the narrowest key type      |
+| a sort with `double_buffer=True` | as without it                 | swaps two sets of the arrays, twice the memory |
 | `starts` of the sort            | NumPy array                    | NumPy array, copied from the GPU            |
 | `num_alive`                     | remembered, or counts `alive`  | the same; a count waits for the GPU         |
 

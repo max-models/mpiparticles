@@ -5,6 +5,12 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- `ParticleStore(double_buffer=True)`: a sort on the GPU writes the markers into a second set of
+  the arrays and swaps the two, for twice the marker memory: 13 to 16 % less time for 4 million
+  markers, about the same for 1 million. Every sort then makes the views taken before it stale.
+  Off by default, without effect on NumPy.
+
 ### Changed
 - `ParticleStore` remembers the number of its alive markers until a call changes it, so on a GPU
   `num_alive`, `compact`, `sort_by_key`, the `active_*` methods and their setters no longer wait
