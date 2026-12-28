@@ -18,6 +18,7 @@ from mpiparticles.exchange import (
     _ids_from_rows,
     _pack_into,
     _place_arrivals,
+    _true_rows,
     _unpack,
 )
 
@@ -236,6 +237,15 @@ def test_a_leaver_mask_flags_only_alive_rows():
         _flagged(store, xp.asarray(np.ones(4, dtype=bool)))
     with pytest.raises(ValueError, match="leaver mask"):
         _flagged(store, xp.asarray(np.ones(5, dtype=np.int64)))
+
+
+@pytest.mark.parametrize("n", [0, 5, 8, 4099])
+@pytest.mark.parametrize("fraction", [0.0, 0.004, 0.3, 1.0])
+def test_the_true_rows_are_those_of_nonzero(n, fraction):
+    rng = np.random.default_rng(n)
+    mask = np.r_[False, rng.random(n) < fraction]
+    for view in (mask[1:], mask[::2]):  # an unaligned and a strided view
+        np.testing.assert_array_equal(_true_rows(view), np.nonzero(view)[0])
 
 
 def test_leaver_masks_are_checked_against_the_stores():
