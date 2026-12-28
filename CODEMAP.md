@@ -121,7 +121,8 @@ A typical PIC step on one rank (as picnic does it):
    `counting_sort`) for a dense key range or a given `num_keys` on the host, cunumpy's
    compiled radix `sort_by_key` otherwise and on CuPy; returns where each key's markers
    start. On the host one `sort_rows` call reorders every field in place on the OpenMP
-   threads; on CuPy `gather_row` gathers one row at a time.
+   threads; on CuPy `_gather` takes one row at a time through a scratch row, or, with
+   `double_buffer=True`, `_gather_and_swap` writes a second set of the arrays.
 8. **Diagnostics.** `velocity_moments`, `phase_space_density`, `global_count`,
    `gather_columns` (all collective, no MPI call when serial). `moment_values` feeds a grid
    deposit (mpifield's `Field.deposit_density`).
@@ -150,7 +151,7 @@ CuPy. Moments, densities and `gather_columns` return NumPy arrays on the host.
 - Change the storage layout, growth or compaction → `store.py`: `ParticleStore._allocate`,
   `reserve`, `compact`, `_keep_first`.
 - Sorting markers by cell → `store.py`: `sort_by_key`, `_counting_sort`, `_sort_rows`,
-  `_gather`; `kernels/counting_sort/`, `kernels/sort_rows/`.
+  `_gather`, `_gather_and_swap`; `kernels/counting_sort/`, `kernels/sort_rows/`.
 - Checkpoint format → `store.py`: `StoreSnapshot`, `snapshot`, `restore`.
 - The plasmacoll collision interface → `store.py`: `as_marker_set`, `MarkerView`.
 - How ids are made unique / restored → `ids.py`: `IdAllocator.allocate`, `advance_past`,
@@ -215,7 +216,7 @@ CuPy. Moments, densities and `gather_columns` return NumPy arrays on the host.
 - `store.length` counts dead columns too. `boris_push` pushes all `length` columns,
   dead ones included; `guiding_centre_push` moves only the alive ones.
 - `reserve`, `sort_by_key` and `restore` can rebind the storage arrays: views taken before
-  are stale.
+  are stale. With `double_buffer=True` every sort on a GPU does (`alive` excepted).
 - A store with `track_ids=False` has no id row: `add` returns None, `ids` raises, and the
   kernels get a one-entry placeholder. Turn ids on (`track_ids()`) on every rank alike.
 - `add` without `ids` allocates new ids; with `ids` it keeps them and advances the

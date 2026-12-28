@@ -262,6 +262,11 @@ class ParticleStore:
         Names of extra scalar columns, one value of ``dtype`` per marker (see
         :meth:`extra`), which follow their marker through every sort, compaction,
         snapshot and migration. The same names in the same order on every rank.
+    double_buffer : bool, optional
+        Whether a sort on the GPU writes into a second set of the marker arrays and swaps
+        the two (default False). It is faster for several million markers, but they take
+        twice the memory from the first sort on, and every sort makes the views taken before it stale (see
+        :meth:`sort_by_key`). Without effect on NumPy storage.
 
     Examples
     --------
@@ -271,19 +276,37 @@ class ParticleStore:
     (2, 2)
     """
 
+    def _new_marker_fields(self, capacity: int) -> tuple[Array, ...]:
+        """Return unused storage of ``capacity`` columns, in `_marker_fields`'s order."""
+        fields: tuple[Array, ...] = (
+            xp.zeros((self._ndim, capacity), dtype=self._dtype),
+            xp.zeros((self._nvel, capacity), dtype=self._dtype),
+            xp.ones(capacity, dtype=self._dtype),
+        )
+        if self._tracks_ids:
+            fields = (*fields, xp.zeros(capacity, dtype=xp.int64))
+        if self._extra_names:
+            shape = (len(self._extra_names), capacity)
+            fields = (*fields, xp.zeros(shape, dtype=self._dtype))
+        return fields
+
+    def _set_marker_fields(self, fields: tuple[Array, ...]) -> None:
+        """Make ``fields``, in `_marker_fields`'s order, the storage."""
+        self._positions, self._velocities, self._weights, *rest = fields
+        self._ids = rest.pop(0) if self._tracks_ids else None
+        self._extra = rest.pop(0) if self._extra_names else None
+
+    def _drop_spare(self) -> None:
+        """Forget the second set of the marker arrays; the next sort makes a new one."""
+        self._spare: tuple[Array, ...] | None = None
+        #: The columns of the second set that may hold old markers.
+        self._spare_used = 0
+
     def _allocate(self, capacity: int) -> None:
-        self._positions = xp.zeros((self._ndim, capacity), dtype=self._dtype)
-        self._velocities = xp.zeros((self._nvel, capacity), dtype=self._dtype)
-        self._weights = xp.ones(capacity, dtype=self._dtype)
+        self._set_marker_fields(self._new_marker_fields(capacity))
         self._alive = xp.zeros(capacity, dtype=bool)
         # new flags, which nobody outside the store holds yet
         self._alive_shared = False
-        self._ids = xp.zeros(capacity, dtype=xp.int64) if self._tracks_ids else None
-        self._extra = (
-            xp.zeros((len(self._extra_names), capacity), dtype=self._dtype)
-            if self._extra_names
-            else None
-        )
 
     def __init__(
         self,
@@ -295,6 +318,7 @@ class ParticleStore:
         id_allocator: IdAllocator | None = None,
         track_ids: bool = True,
         extra: Iterable[str] = (),
+        double_buffer: bool = False,
     ) -> None:
         """Create an empty store."""
         if ndim < 1:
@@ -313,6 +337,8 @@ class ParticleStore:
         self._host_copies = _HostCopies()
         #: The number of alive markers, or None when it has to be counted.
         self._known_alive: int | None = 0
+        self._double_buffer = bool(double_buffer)
+        self._drop_spare()
         self._allocate(int(capacity))
 
     # -- sizes and storage --------------------------------------------------
@@ -391,6 +417,11 @@ class ParticleStore:
         """Return whether the markers have ids (see :meth:`track_ids`)."""
         return self._tracks_ids
 
+    @property
+    def double_buffer(self) -> bool:
+        """Return whether a sort on the GPU swaps two sets of the marker arrays."""
+        return self._double_buffer
+
     def track_ids(self, enabled: bool = True) -> None:
         """Keep an id for every marker from now on, or (``enabled`` False) drop them.
 
@@ -401,6 +432,7 @@ class ParticleStore:
         """
         if bool(enabled) == self._tracks_ids:
             return
+        self._drop_spare()  # it has the other fields
         self._tracks_ids = bool(enabled)
         if not enabled:
             self._ids = None
@@ -530,6 +562,7 @@ class ParticleStore:
 
     def _resize(self, capacity: int) -> None:
         """Move the first ``length`` columns into new storage of ``capacity`` columns."""
+        self._drop_spare()  # first: never three sets at a time
         old = self._fields()
         self._allocate(capacity)
         end = self._length
@@ -755,16 +788,20 @@ class ParticleStore:
         self._known_alive = None
         self._alive[: self._length] &= ~mask
 
-    def _clear_rows(self, start: int, stop: int) -> None:
-        """Reset columns ``start:stop`` to the empty state."""
+    def _clear_marker_rows(self, start: int, stop: int) -> None:
+        """Reset columns ``start:stop`` of all fields but the flags to the empty state."""
         self._positions[:, start:stop] = 0.0
         self._velocities[:, start:stop] = 0.0
         self._weights[start:stop] = 1.0
-        self._alive[start:stop] = False
         if self._ids is not None:
             self._ids[start:stop] = 0
         if self._extra is not None:
             self._extra[:, start:stop] = 0.0
+
+    def _clear_rows(self, start: int, stop: int) -> None:
+        """Reset columns ``start:stop`` to the empty state."""
+        self._clear_marker_rows(start, stop)
+        self._alive[start:stop] = False
 
     def remove(self, index: int) -> None:
         """Remove the marker at ``index`` (alive or dead), shifting the rest down."""
@@ -978,6 +1015,24 @@ class ParticleStore:
                 xp.take(row, order, out=out)
             row[:count] = out
 
+    def _gather_and_swap(self, order: Array) -> None:
+        """Write the columns ``order`` into the second set of the arrays and swap the two.
+
+        The flags ``alive`` stay where they are. Columns that an earlier, longer state left
+        in the second set are cleared, so that unused columns look as in place.
+        """
+        count = int(order.shape[0])
+        if self._spare is None:
+            self._spare = self._new_marker_fields(self.capacity)
+        fields, spare = self._marker_fields(), self._spare
+        for source, target in zip(fields, spare, strict=True):
+            xp.take(source, order, axis=-1, out=target[..., :count])
+        used = self._spare_used
+        self._set_marker_fields(spare)
+        self._spare, self._spare_used = fields, self._length
+        if used > count:
+            self._clear_marker_rows(count, used)
+
     def sort_by_key(self, keys: Array, num_keys: int | None = None) -> Array | None:
         """Reorder all fields by ``keys`` (stable) and drop the dead markers.
 
@@ -987,6 +1042,11 @@ class ParticleStore:
         (down to ``GROWTH`` times the length): the storage is then rebound, and
         views of ``positions`` and the other fields taken before the sort are
         stale, as after :meth:`reserve`.
+
+        With ``double_buffer`` a sort on the GPU writes the fields into a second set of
+        arrays and swaps the two: faster for many markers, for twice the memory. Then every sort makes such
+        views stale: they show the old order, what is written into them is lost, and the
+        next sort overwrites them. The flags ``alive`` are not swapped.
 
         Parameters
         ----------
@@ -1031,6 +1091,8 @@ class ParticleStore:
             if order is not None and count:
                 if type(self._positions) is np.ndarray:
                     self._sort_rows(order)
+                elif self._double_buffer:
+                    self._gather_and_swap(order[:count])
                 else:
                     self._gather(order[:count])
             self._keep_first(count)

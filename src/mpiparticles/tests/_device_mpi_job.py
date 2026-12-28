@@ -8,12 +8,14 @@ Markers cross the split face, the periodic faces and the corners; some die
 before the migration and are flagged as leavers anyway. The leaver-flag path and
 the fallback owner test must move the same markers by id, and packing and
 placing must stay on the device (only the per-rank counts reach the host).
+One of the two stores sorts with a second set of its arrays, the other in place.
 Prints ``DEVICE_EXCHANGE_OK`` on rank 0.
 """
 
 from __future__ import annotations
 
 import sys
+import traceback
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -50,7 +52,9 @@ def check_transfers(transfers, label: str) -> None:
     assert transfers.to_host >= 1, f"{label}: no counts went to the host"
 
 
-def make_store(ndim: int, nvel: int, positions: np.ndarray, seed: int, start_id=0):
+def make_store(
+    ndim: int, nvel: int, positions: np.ndarray, seed: int, start_id=0, **options
+):
     rng = np.random.default_rng(seed)
     count = positions.shape[1]
     store = ParticleStore(
@@ -58,6 +62,7 @@ def make_store(ndim: int, nvel: int, positions: np.ndarray, seed: int, start_id=
         nvel,
         capacity=8,
         id_allocator=IdAllocator(RANK, SIZE, next_id=start_id + RANK),
+        **options,
     )
     store.add(
         cp.asarray(positions),
@@ -114,7 +119,7 @@ def main() -> None:
     moved = positions + step
     moved[:, : near.shape[1]] = near
 
-    flagged = make_store(ndim, 3, positions, seed=7)
+    flagged = make_store(ndim, 3, positions, seed=7, double_buffer=True)
     fallback = make_store(ndim, 3, positions, seed=7)
     for store in (flagged, fallback):
         store.positions[:, :n] = cp.asarray(moved)
@@ -141,6 +146,22 @@ def main() -> None:
         ndim,
         rows[:3],
     )
+
+    # sort, move and migrate again, twice: markers arrive in either set of the arrays
+    for _ in range(2):
+        for store in (flagged, fallback):
+            before, capacity = store.positions, store.capacity
+            x = store.positions[0, : store.length]
+            store.sort_by_key(cp.floor(8.0 * x).astype(cp.int64))
+            # a sort that shrinks the storage rebinds it in either store
+            rebound = store.double_buffer or store.capacity < capacity
+            assert (store.positions is not before) == rebound
+            x = store.positions[:, : store.length]
+            x += 0.3 * cp.cos(7.0 * x)
+            migrate(store, deco)
+            check_owned(store, deco)
+        again = gather(flagged)
+        assert again.shape == rows.shape and np.array_equal(again, gather(fallback))
 
     # several species in the one exchange of the stage, with different nvel
     first = make_store(ndim, ndim + 1, positions[:ndim, :100], seed=11, start_id=100000)
@@ -184,4 +205,9 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:  # else the other rank waits for this one
+        traceback.print_exc()
+        sys.stderr.flush()
+        COMM.Abort(1)
