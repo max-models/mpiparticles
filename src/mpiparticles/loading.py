@@ -9,7 +9,7 @@ stream and keeps the markers of its region, so the seed gives the same global ma
 rank and on several; with ``share=(rank, size)`` the load is split by count.
 
 The same sampling as a single function is in `invert_profile` (the inverse of the cumulative
-density on one axis) and the `quiet_start` of `mpiparticles.sampling`.
+density on one axis), `invert_linear_profile` (the same for a density tabulated at points) and the `quiet_start` of `mpiparticles.sampling`.
 """
 
 from __future__ import annotations
@@ -92,6 +92,69 @@ def invert_profile(
         outside = (newton <= low) | (newton >= high) | ~np.isfinite(newton)
         s = np.where(outside, 0.5 * (low + high), newton)
     return s.reshape(shape)
+
+
+def invert_linear_profile(
+    unit: np.ndarray, points: np.ndarray, density: np.ndarray
+) -> np.ndarray:
+    """Map uniform points of ``[0, 1]`` onto a density that is linear between table points.
+
+    The cumulative density is a parabola in every interval, inverted in closed form.
+    Interpolating it linearly instead makes the density constant in each interval, a
+    staircase that shows where the table is coarser than the grid.
+
+    Parameters
+    ----------
+    unit : numpy.ndarray
+        Points in ``[0, 1]``: uniform, stratified or a low-discrepancy set.
+    points : numpy.ndarray
+        The increasing positions of the table, at least two.
+    density : numpy.ndarray
+        The density at ``points``, in any unit; not negative, and not zero everywhere.
+
+    Returns
+    -------
+    numpy.ndarray
+        The positions, of the shape of ``unit``.
+    """
+    unit = np.asarray(unit, dtype=float)
+    x = np.asarray(points, dtype=float)
+    n = np.asarray(density, dtype=float)
+    if x.ndim != 1 or x.size < 2 or n.shape != x.shape:
+        raise ValueError(
+            "points and density are two rows of the same length, at least 2; got "
+            f"the shapes {x.shape} and {n.shape}"
+        )
+    width = np.diff(x)
+    if not (np.all(np.isfinite(x)) and np.all(width > 0.0)):
+        raise ValueError("points must be finite and increase")
+    if not (np.all(np.isfinite(n)) and np.all(n >= 0.0) and np.any(n > 0.0)):
+        raise ValueError(
+            "density must be finite and not negative, with a positive value"
+        )
+    if unit.size and not (np.min(unit) >= 0.0 and np.max(unit) <= 1.0):
+        raise ValueError("unit must lie in [0, 1]")
+    n = n / np.max(n)
+    cumulative = np.concatenate(([0.0], np.cumsum(0.5 * (n[1:] + n[:-1]) * width)))
+    target = unit * cumulative[-1]
+    # the interval of every point, never an empty one: from the left up to the last with
+    # markers, where the upper end of the table lies
+    filled = np.flatnonzero(np.diff(cumulative) > 0.0)
+    cell = filled[
+        np.clip(
+            np.searchsorted(cumulative[filled], target, side="right") - 1,
+            0,
+            filled.size - 1,
+        )
+    ]
+    start, end = n[cell], n[cell + 1]
+    # start s + (end - start) s^2 / 2 = area, for the fraction s of the interval; this form
+    # of the root has no cancellation, also for equal ends
+    area = np.maximum((target - cumulative[cell]) / width[cell], 0.0)
+    root = np.sqrt(np.maximum(start**2 + 2.0 * (end - start) * area, 0.0))
+    below = start + root
+    s = np.divide(2.0 * area, below, out=np.zeros_like(area), where=below > 0.0)
+    return x[cell] + np.minimum(s, 1.0) * width[cell]
 
 
 @dataclass(frozen=True)
@@ -338,4 +401,9 @@ def sample_species(
     return MarkerLoad(positions, velocities, weights, ids, values)
 
 
-__all__ = ["MarkerLoad", "invert_profile", "sample_species"]
+__all__ = [
+    "MarkerLoad",
+    "invert_linear_profile",
+    "invert_profile",
+    "sample_species",
+]

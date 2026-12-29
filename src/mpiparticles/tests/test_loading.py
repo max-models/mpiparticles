@@ -20,7 +20,7 @@ from plasma_params import (
 )
 
 from mpiparticles import MarkerLoad, sample_species
-from mpiparticles.loading import invert_profile
+from mpiparticles.loading import invert_linear_profile, invert_profile
 from mpiparticles.sampling import quiet_start
 from mpiparticles.tests._mpiexec import MISSING, mpiexec
 from mpiparticles.tests.conftest import FakeComm
@@ -51,6 +51,64 @@ def test_invert_profile_is_the_inverse_of_the_cumulative_profile():
         cumulative += p.amplitude / k * (np.sin(k * s + p.phase) - np.sin(p.phase))
     assert np.allclose(invert_profile(cumulative, perturbations), s, atol=1e-12)
     assert np.array_equal(invert_profile(s, ()), s)
+
+
+def test_invert_linear_profile_is_the_inverse_of_the_cumulative_table():
+    """Rising, falling, flat, empty and one-sided intervals of unequal width."""
+    x = np.array([-1.0, -0.5, 0.0, 0.2, 1.0, 1.5, 2.0, 4.0, 5.0])
+    n = np.array([0.0, 0.0, 3.0, 1.0, 1.0, 0.0, 0.0, 2.0, 0.0]) * 1e16
+    share = np.linspace(0.0, 1.0, 1001)
+    s = invert_linear_profile(share, x, n)
+    assert np.all(np.diff(s) > 0.0)
+    assert s[0] == -0.5 and s[-1] == pytest.approx(5.0, abs=1e-7)
+    # no marker where the density is zero
+    assert not np.any((s > 1.5 + 1e-7) & (s < 2.0))
+    # the integral of the linear interpolant up to s, from its own quadrature: the trapezoid
+    # is exact with the table points among the nodes
+    nodes = np.union1d(x, s)
+    values = np.interp(nodes, x, n)
+    steps = 0.5 * (values[1:] + values[:-1]) * np.diff(nodes)
+    cumulative = np.concatenate(([0.0], np.cumsum(steps)))
+    found = np.interp(s, nodes, cumulative / cumulative[-1])
+    assert np.allclose(found, share, rtol=0.0, atol=1e-13)
+
+
+def test_invert_linear_profile_fills_the_slabs_within_an_interval():
+    """Not the staircase of a linearly interpolated cumulative density."""
+    x, n = np.array([0.0, 1.0, 2.0]), np.array([1.0, 7.0, 2.0])
+    count = 200_000
+    s = invert_linear_profile(np.random.default_rng(1).random(count), x, n)
+    edges = np.linspace(0.0, 2.0, 9)
+    found = np.histogram(s, edges)[0]
+    centres = 0.5 * (edges[1:] + edges[:-1])
+    share = np.interp(centres, x, n) * 0.25 / 8.5
+    assert np.all(np.abs(found - count * share) < 4.0 * np.sqrt(count * share))
+
+
+def test_invert_linear_profile_keeps_the_shape_and_takes_no_points():
+    x, n = np.array([2.0, 3.0]), np.array([1.0, 1.0])
+    assert np.allclose(invert_linear_profile(np.full((2, 3), 0.25), x, n), 2.25)
+    assert invert_linear_profile(np.empty(0), x, n).size == 0
+
+
+@pytest.mark.parametrize(
+    ("unit", "points", "density", "message"),
+    [
+        (0.5, [0.0], [1.0], "same length"),
+        (0.5, [0.0, 1.0], [1.0, 1.0, 1.0], "same length"),
+        (0.5, [0.0, 0.0], [1.0, 1.0], "increase"),
+        (0.5, [0.0, np.nan], [1.0, 1.0], "increase"),
+        (0.5, [0.0, 1.0], [1.0, -1.0], "not negative"),
+        (0.5, [0.0, 1.0], [0.0, 0.0], "positive value"),
+        (1.5, [0.0, 1.0], [1.0, 1.0], "unit"),
+        (np.nan, [0.0, 1.0], [1.0, 1.0], "unit"),
+    ],
+)
+def test_invert_linear_profile_refuses_a_table_without_an_inverse(
+    unit, points, density, message
+):
+    with pytest.raises(ValueError, match=message):
+        invert_linear_profile(np.asarray(unit), np.asarray(points), np.asarray(density))
 
 
 def test_quiet_start_alone_gives_the_positions_of_quiet_start():

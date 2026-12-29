@@ -47,7 +47,12 @@ from mpiparticles.guiding_centre import (
 )
 from mpiparticles.ids import IdAllocator
 from mpiparticles.injection import MarkerSpecies
-from mpiparticles.loading import MarkerLoad, invert_profile, sample_species
+from mpiparticles.loading import (
+    MarkerLoad,
+    invert_linear_profile,
+    invert_profile,
+    sample_species,
+)
 from mpiparticles.moments import (
     BinAxis,
     bin_axes,
@@ -111,6 +116,7 @@ __all__ = [
     "maxwellian_log_f",
     "migrate",
     "migrate_all",
+    "invert_linear_profile",
     "invert_profile",
     "moment_indices",
     "moment_name",
