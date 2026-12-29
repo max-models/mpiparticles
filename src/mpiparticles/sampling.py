@@ -155,9 +155,10 @@ def flux_speeds(rng: Any, num_markers: int, thermal_velocity: float) -> Array:
     """
     aux = rng.random(num_markers)
     mod = _namespace(aux)
-    return float(thermal_velocity) * mod.sqrt(
-        -2.0 * mod.log(1.0 - mod.clip(aux, 0.0, 1.0 - 1e-15))
-    )
+    # elementwise min/max: ``clip`` on the array API uses boolean indexing, which waits
+    # for the device (a scalar read of the selected count) on CuPy
+    clipped = mod.minimum(mod.maximum(aux, 0.0), 1.0 - 1e-15)
+    return float(thermal_velocity) * mod.sqrt(-2.0 * mod.log(1.0 - clipped))
 
 
 class PositionBias:
