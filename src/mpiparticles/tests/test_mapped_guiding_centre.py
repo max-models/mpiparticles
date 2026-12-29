@@ -451,6 +451,7 @@ def test_what_is_refused_and_what_returns_at_once():
 def test_the_step_runs_on_cupy_arrays():
     code = textwrap.dedent(
         """
+        import cunumpy as xp
         import numpy as np
         from cunumpy.kernel_testing import fake_cupy_session
 
@@ -475,8 +476,11 @@ def test_the_step_runs_on_cupy_arrays():
         mapped_guiding_centre_step(x, v, fields(np), 0.1, -1.0, 2.0)
         with fake_cupy_session():
             xc, vc = cupy.array(x0, copy=True), cupy.array(v0, copy=True)
-            mapped_guiding_centre_step(xc, vc, fields(cupy), 0.1, -1.0, 2.0)
+            with xp.profiling.count_transfers() as transfers:
+                mapped_guiding_centre_step(xc, vc, fields(cupy), 0.1, -1.0, 2.0)
             assert isinstance(xc, cupy.ndarray)
+            # the host only waits for the two checks of B*_par
+            assert transfers.count("sync") == len(transfers.events) == 2, transfers.report()
             np.testing.assert_allclose(cupy.asnumpy(xc), x, rtol=0, atol=1e-13)
             np.testing.assert_allclose(cupy.asnumpy(vc), v, rtol=0, atol=1e-13)
         """
