@@ -23,6 +23,7 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Off by default, without effect on NumPy.
 
 ### Changed
+- `import mpiparticles` loads its modules and SciPy on first use.
 - `guiding_centre_step` and `mapped_guiding_centre_step` no longer wait for the GPU to check the
   memory layout of their arrays: 10 waits fewer per evaluation of the fields and the state.
 - `ParticleStore` remembers the number of its alive markers until a call changes it, so on a GPU

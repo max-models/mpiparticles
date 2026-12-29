@@ -52,9 +52,9 @@ from typing import Any
 
 import cunumpy as xp
 import numpy as np
+import scipy
 from cunumpy.rng import random_streams
 from methodcard import method
-from scipy.special import ndtri
 
 from mpiparticles._types import Array
 
@@ -627,7 +627,7 @@ def quiet_start(
         lower_array[:, None]
         + np.array(unit[:ndim]) * (upper_array - lower_array)[:, None]
     )
-    return positions, ndtri(np.array(unit[ndim:]).reshape(nvel, count))
+    return positions, scipy.special.ndtri(np.array(unit[ndim:]).reshape(nvel, count))
 
 
 __all__ = [

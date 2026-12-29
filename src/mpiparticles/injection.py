@@ -50,10 +50,10 @@ from typing import Any
 
 import cunumpy as xp
 import numpy as np
+import scipy
 from cunumpy.rng import random_streams
 from methodcard import method
 from mpiarray.boundingbox import BoundingBox
-from scipy import constants
 from simgeometry.cylindrical import radial_weight_factors
 from simgeometry.operations import Section, TransformedShape
 
@@ -136,7 +136,7 @@ class MarkerSpecies:
         """
         if temperature_ev is None:
             return float(self.thermal_velocity)
-        return float(np.sqrt(constants.e * temperature_ev / self.mass))
+        return float(np.sqrt(scipy.constants.e * temperature_ev / self.mass))
 
 
 def emitted_charge(charge: float) -> float:
@@ -162,7 +162,7 @@ def emitted_charge(charge: float) -> float:
     """
     if not np.isfinite(charge):
         raise ValueError(f"the charge of a species must be finite, got {charge}")
-    return abs(float(charge)) or constants.e
+    return abs(float(charge)) or scipy.constants.e
 
 
 def _empty(species: MarkerSpecies) -> tuple[Array, Array, Array]:
@@ -2643,7 +2643,7 @@ class DirectedSource(_CountedSource):
         numpy.ndarray
             The speeds [m/s].
         """
-        v_th = np.sqrt(constants.e * self._temperature_ev / mass)
+        v_th = np.sqrt(scipy.constants.e * self._temperature_ev / mass)
         # v**2 / (2 v_th**2) follows a Gamma(2) distribution: a sum of two exponentials
         u = 1.0 - self._rng.random(size=(2, num))
         return v_th * np.sqrt(-2.0 * np.log(u[0] * u[1]))
