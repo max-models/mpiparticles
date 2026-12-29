@@ -118,6 +118,17 @@ def test_tail_estimate_has_lower_variance_with_hot_sampling() -> None:
     assert np.std(hot) < 0.5 * np.std(plain)
 
 
+def test_flux_speeds_does_not_clip_by_boolean_selection(monkeypatch, rng) -> None:
+    """No array API ``clip`` (boolean indexing syncs on a device) on the flux draws."""
+    calls = []
+    monkeypatch.setattr(
+        np, "clip", lambda *a, **k: calls.append(a) or pytest.fail("clip")
+    )
+    speeds = _host(flux_speeds(rng, 1000, 1.0))
+    assert not calls
+    assert np.all(np.isfinite(speeds)) and np.all(speeds >= 0.0)
+
+
 def test_flux_speeds_are_unbiased(rng) -> None:
     sampling = ImportanceSampling(temperature_ratio=3.0)
     speeds, factors = sampling.sample_flux_speeds(rng, 200_000, 1.0)
