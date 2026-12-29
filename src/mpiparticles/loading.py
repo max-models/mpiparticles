@@ -9,7 +9,8 @@ stream and keeps the markers of its region, so the seed gives the same global ma
 rank and on several; with ``share=(rank, size)`` the load is split by count.
 
 The same sampling as a single function is in `invert_profile` (the inverse of the cumulative
-density on one axis) and the `quiet_start` of `mpiparticles.sampling`.
+density on one axis) and the `quiet_start` of `mpiparticles.sampling`. `invert_linear_profile`
+does it for a density given as a table, linear between its points.
 """
 
 from __future__ import annotations
@@ -92,6 +93,83 @@ def invert_profile(
         outside = (newton <= low) | (newton >= high) | ~np.isfinite(newton)
         s = np.where(outside, 0.5 * (low + high), newton)
     return s.reshape(shape)
+
+
+def invert_linear_profile(
+    unit: np.ndarray, points: np.ndarray, values: np.ndarray
+) -> np.ndarray:
+    """Map uniform points of ``[0, 1]`` onto a density that is linear between the points of a table.
+
+    The cumulative density is quadratic between two points and inverted exactly.
+    ``np.interp`` on its values at the points alone gives a constant density between
+    two of them, a staircase on a coarse table.
+
+    Parameters
+    ----------
+    unit : numpy.ndarray
+        Points in ``[0, 1]``, uniform or a low-discrepancy set.
+    points : numpy.ndarray, shape (n,)
+        The increasing positions of the table, at least two.
+    values : numpy.ndarray, shape (n,)
+        The density at ``points``, not negative, in any unit: only its shape matters. The
+        number of markers follows from its integral, ``np.trapezoid(values, points)``.
+
+    Returns
+    -------
+    numpy.ndarray
+        The positions, of the shape of ``unit``, all within the table. None lies inside an
+        interval whose density is zero at both ends.
+
+    Raises
+    ------
+    ValueError
+        If the table or ``unit`` is not as described, or the density is zero everywhere
+        and ``unit`` is not empty.
+
+    Examples
+    --------
+    A density that rises from zero has a quarter of its markers in the first half:
+
+    >>> invert_linear_profile(np.array([0.0, 0.25, 1.0]), [0.0, 2.0], [0.0, 1.0])
+    array([0., 1., 2.])
+    """
+    x = np.asarray(points, dtype=float)
+    density = np.asarray(values, dtype=float)
+    if x.ndim != 1 or x.shape != density.shape or x.size < 2:
+        raise ValueError("the profile needs matching 1-D points and values (>= 2)")
+    if not (np.all(np.isfinite(x)) and np.all(np.isfinite(density))):
+        raise ValueError("the points and values of the profile must be finite")
+    if np.any(np.diff(x) <= 0.0) or np.any(density < 0.0):
+        raise ValueError("the points must increase and the values be >= 0")
+    u = np.asarray(unit, dtype=float)
+    if not np.all((u >= 0.0) & (u <= 1.0)):
+        raise ValueError("unit must lie in [0, 1]")
+    if u.size == 0:
+        return np.zeros(u.shape)
+    peak = float(density.max())
+    if peak == 0.0:
+        raise ValueError("the profile is zero everywhere")
+    density = density / peak
+    width = np.diff(x)
+    area = 0.5 * (density[1:] + density[:-1]) * width
+    # only the intervals that hold markers: round-off cannot put one into another
+    held = np.flatnonzero(area > 0.0)
+    cumulative = np.concatenate(([0.0], np.cumsum(area[held])))
+    target = u * cumulative[-1]
+    index = np.searchsorted(cumulative[1:-1], target, side="right")
+    interval = held[index]
+    left, right = density[interval], density[interval + 1]
+    # the share of the interval's markers below, then the root of the quadratic in the
+    # form without a difference of nearly equal numbers
+    share = np.clip((target - cumulative[index]) / area[interval], 0.0, 1.0)
+    root = np.sqrt((1.0 - share) * left**2 + share * right**2)
+    below = left + root
+    fraction = np.divide(
+        share * (left + right), below, out=np.zeros_like(share), where=below > 0.0
+    )
+    return np.clip(
+        x[interval] + fraction * width[interval], x[interval], x[interval + 1]
+    )
 
 
 @dataclass(frozen=True)
@@ -338,4 +416,4 @@ def sample_species(
     return MarkerLoad(positions, velocities, weights, ids, values)
 
 
-__all__ = ["MarkerLoad", "invert_profile", "sample_species"]
+__all__ = ["MarkerLoad", "invert_linear_profile", "invert_profile", "sample_species"]

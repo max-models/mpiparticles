@@ -20,7 +20,7 @@ from plasma_params import (
 )
 
 from mpiparticles import MarkerLoad, sample_species
-from mpiparticles.loading import invert_profile
+from mpiparticles.loading import invert_linear_profile, invert_profile
 from mpiparticles.sampling import quiet_start
 from mpiparticles.tests._mpiexec import MISSING, mpiexec
 from mpiparticles.tests.conftest import FakeComm
@@ -51,6 +51,84 @@ def test_invert_profile_is_the_inverse_of_the_cumulative_profile():
         cumulative += p.amplitude / k * (np.sin(k * s + p.phase) - np.sin(p.phase))
     assert np.allclose(invert_profile(cumulative, perturbations), s, atol=1e-12)
     assert np.array_equal(invert_profile(s, ()), s)
+
+
+LINEAR_TABLE = (
+    # rising, falling, constant, empty, from and to zero, on unequal steps
+    np.array([-1.0, 0.0, 0.5, 2.0, 3.0, 4.0, 5.0, 6.5]),
+    np.array([2.0, 7.0, 3.0, 3.0, 0.0, 0.0, 4.0, 0.0]) * 1.0e15,
+)
+
+
+def _cumulative(s, points, values):
+    """The share of the markers below ``s``, with the points of the table in the sum."""
+    fine = np.union1d(points, s)
+    density = np.interp(fine, points, values)
+    steps = 0.5 * (density[1:] + density[:-1]) * np.diff(fine)
+    total = np.concatenate(([0.0], np.cumsum(steps)))
+    return np.interp(s, fine, total / total[-1])
+
+
+def test_a_linear_profile_is_inverted_exactly():
+    points, values = LINEAR_TABLE
+    unit = np.linspace(0.0, 1.0, 2001).reshape(3, 667)
+    s = invert_linear_profile(unit, points, values)
+    assert s.shape == unit.shape
+    assert np.all(np.diff(s.ravel()) >= 0.0)
+    # where the density falls to zero a round-off of 1e-16 in the share is 1e-8 in place
+    assert s.min() == points[0] and points[-1] - 1e-6 < s.max() <= points[-1]
+    assert np.allclose(_cumulative(s.ravel(), points, values), unit.ravel(), atol=1e-13)
+    # nothing inside the empty interval
+    assert not np.any((s > 3.0) & (s < 4.0))
+    # nearly equal ends: no loss of digits
+    s = invert_linear_profile(np.array([0.5]), [0.0, 1.0], [1.0, 1.0 + 1e-13])
+    assert s == pytest.approx(0.5, abs=1e-12)
+
+
+def test_random_markers_have_the_linear_density_between_the_points():
+    points, values = LINEAR_TABLE
+    count = 400_000
+    unit = np.random.default_rng(3).random(count)
+    edges = np.unique(np.linspace(points[:-1], points[1:], 5))
+    expected = np.diff(_cumulative(edges, points, values))
+    sigma = np.sqrt(count * expected * (1.0 - expected))
+
+    def largest(s):
+        found = np.histogram(s, edges)[0]
+        assert np.all(found[expected == 0.0] == 0)
+        held = expected > 0.0
+        return np.max(np.abs(found - count * expected)[held] / sigma[held])
+
+    assert largest(invert_linear_profile(unit, points, values)) < 4.0
+    # the staircase of np.interp at the points of the table is seen
+    staircase = np.interp(unit, _cumulative(points, points, values), points)
+    assert largest(staircase) > 20.0
+
+
+def test_edges_of_the_linear_profile():
+    empty = invert_linear_profile(np.zeros((2, 0)), [0.0, 1.0], [0.0, 0.0])
+    assert empty.shape == (2, 0)
+    # empty intervals at both ends of the table
+    ends = invert_linear_profile(
+        np.array([0.0, 1.0]), [0.0, 1.0, 2.0, 3.0], [0.0, 0.0, 1.0, 0.0]
+    )
+    assert np.array_equal(ends, [1.0, 3.0])
+    ends = invert_linear_profile(
+        np.array([0.0, 1.0]), [0.0, 1.0, 2.0, 3.0], [1.0, 0.0, 0.0, 0.0]
+    )
+    assert np.array_equal(ends, [0.0, 1.0])
+    for unit, points, values, message in (
+        ([0.5], [0.0, 1.0], [0.0, 0.0], "zero everywhere"),
+        ([0.5], [0.0, 1.0], [1.0, -1.0], ">= 0"),
+        ([0.5], [0.0, 0.0], [1.0, 1.0], "increase"),
+        ([0.5], [0.0, 1.0], [1.0, np.nan], "finite"),
+        ([0.5], [0.0, 1.0], [1.0, 1.0, 1.0], "matching"),
+        ([0.5], [0.0], [1.0], "matching"),
+        ([1.5], [0.0, 1.0], [1.0, 1.0], "unit"),
+        ([np.nan], [0.0, 1.0], [1.0, 1.0], "unit"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            invert_linear_profile(np.array(unit), points, values)
 
 
 def test_quiet_start_alone_gives_the_positions_of_quiet_start():

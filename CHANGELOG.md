@@ -6,6 +6,8 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- `loading.invert_linear_profile`: positions of a density given as a table, linear between its
+  points (`np.interp` on the cumulative density at the points gives a staircase).
 - `migrate(..., leavers=rows)` and `migrate_all`: the leavers can be given as rows in increasing order
   instead of a mask over all markers. A species that did not move passes no rows, and its markers are
   not looked at.
