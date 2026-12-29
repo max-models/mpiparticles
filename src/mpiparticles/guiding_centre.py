@@ -44,6 +44,7 @@ uniform field both steps are the same.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from functools import partial
 
@@ -108,8 +109,7 @@ def _step_array(values: Array, module, dtype) -> Array:
     """
     values = module.asarray(values)
     expected = tuple(
-        int(module.prod(module.asarray(values.shape[a + 1 :]))) * values.itemsize
-        for a in range(values.ndim)
+        math.prod(values.shape[a + 1 :]) * values.itemsize for a in range(values.ndim)
     )
     if (
         values.dtype == dtype
