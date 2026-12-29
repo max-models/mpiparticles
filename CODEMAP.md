@@ -40,6 +40,7 @@ src/mpiparticles/
     boris.py           NumPy/CuPy Boris blocks
     boris_pyccel.py    Pyccel @inline Boris blocks (imported by other packages' kernels)
     boris.cuh          CUDA device functions for the Boris blocks
+    boris.hpp          the same functions for C++ kernels (includes boris.cuh)
     guiding_centre.py, guiding_centre_pyccel.py, guiding_centre.cuh
                        the same three for the guiding-centre blocks
     guiding_centre_star.cuh   the block with B*_par, one source for CUDA and C++
