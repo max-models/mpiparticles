@@ -5,7 +5,8 @@ arrays (CPU or GPU through ``cunumpy``) with stable int64 ids; a
 :class:`Decomposition` says which rank owns which position; :func:`migrate`
 moves the markers that left a rank's subdomain to their owners; :func:`boris_push`
 advances them through given electric and magnetic fields (1D3V, 2D3V and 3D3V), and
-:func:`guiding_centre_push` moves them as guiding centres; with ``relativistic=True`` the
+:func:`guiding_centre_push` moves them as guiding centres
+(:func:`mapped_guiding_centre_push` in the coordinates of a map, for a tokamak); with ``relativistic=True`` the
 Boris push advances proper velocities (`mpiparticles.relativity`). `mpiparticles.sampling`
 draws markers (Maxwellian and flux speeds, quiet starts, :class:`ImportanceSampling`) and
 `mpiparticles.injection` has the timestep sources that emit them each step. Without an MPI
@@ -44,6 +45,8 @@ from mpiparticles.guiding_centre import (
     guiding_centre_push,
     guiding_centre_step,
     magnetic_moment,
+    mapped_guiding_centre_push,
+    mapped_guiding_centre_step,
 )
 from mpiparticles.ids import IdAllocator
 from mpiparticles.injection import MarkerSpecies
@@ -113,6 +116,8 @@ __all__ = [
     "loading_log_f",
     "lorentz_factor",
     "magnetic_moment",
+    "mapped_guiding_centre_push",
+    "mapped_guiding_centre_step",
     "maxwellian_log_f",
     "migrate",
     "migrate_all",

@@ -77,6 +77,9 @@ mpiexec -n 4 python example.py   # with proc_sizes=[2, 2]; or just: python examp
   force, the magnetic moment kept; a kick-drift step, no gyration to
   resolve), through fields given as a function of the positions;
   **`guiding_centre_step`** is the same on plain arrays.
+  **`mapped_guiding_centre_push`** moves them in the logical coordinates
+  of a map (a tokamak’s flux surfaces) with `B*` in the equations, which
+  keep the energy, the toroidal momentum and the phase-space volume.
 - **`mpiparticles.sampling`** draws markers: Maxwellian and
   flux-weighted speeds, a quiet start (**`quiet_start`**) and importance
   sampling (**`ImportanceSampling`**, weights `f / s`), from a NumPy or
