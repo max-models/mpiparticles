@@ -87,7 +87,12 @@ lint.pydocstyle.convention = "numpy"
 
 [tool.pyright]
 include = [ "src" ]
-exclude = [ "**/tests", "src/mpiparticles/kernels/*/*_pyccel.py" ]
+# these kernels annotate in Pyccel's array dialect ("float[:]")
+exclude = [
+  "**/tests",
+  "src/mpiparticles/kernels/*/*_pyccel.py",
+  "src/mpiparticles/kernels/gc_mapped_rates/gc_mapped_rates_numpy.py",
+]
 pythonVersion = "3.10"
 typeCheckingMode = "standard"
 

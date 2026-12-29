@@ -19,8 +19,13 @@ A guiding-centre (drift-kinetic) marker is its guiding centre ``X``, its paralle
   and ``e_perp`` the old perpendicular velocity projected on the plane normal to the new
   ``b`` (the gyrophase carried along).
 
-``guiding_centre.cuh`` is the CUDA version (device functions ``mpiparticles_gc_rates`` and
-``mpiparticles_gc_velocity``) and
+A third block, :func:`guiding_centre_star_rates`, gives the motion with
+``B* = B + (m v_par / q) curl b`` instead of the first-order drifts, which keeps the
+phase-space volume; ``guiding_centre_star.cuh`` is its CUDA and C++ version (it has no Pyccel
+one), and the kernel ``gc_mapped_rates`` turns its velocity into logical coordinates.
+
+``guiding_centre.cuh`` is the CUDA version of the first two (device functions
+``mpiparticles_gc_rates`` and ``mpiparticles_gc_velocity``) and
 ``guiding_centre_pyccel.py`` the Pyccel one, all with the same arithmetic. The kernels
 ``guiding_centre_rates`` and ``guiding_centre_velocity`` and the schemes of
 `mpiparticles.guiding_centre` use them, and so can the fused pushes of other codes.
@@ -34,6 +39,7 @@ from mpiparticles._types import Array
 
 __all__ = [
     "guiding_centre_rates",
+    "guiding_centre_star_rates",
     "guiding_centre_velocity",
 ]
 
@@ -107,6 +113,73 @@ def guiding_centre_rates(
         mu / mass
     ) * module.sum(unit * grad_b, axis=0)
     return drift, accel
+
+
+def guiding_centre_star_rates(
+    e_field: Array,
+    b_field: Array,
+    grad_b: Array,
+    curl_unit_b: Array,
+    v_par: Array,
+    mu: Array,
+    charge: float,
+    mass: float,
+) -> tuple[Array, Array, Array]:
+    r"""Return ``dX/dt``, ``dv_par/dt`` and ``B*_par / B`` of guiding centres.
+
+    .. math::
+
+       \dot{\mathbf X} = \frac{v_\parallel\mathbf B^* + \mathbf E\times\mathbf b
+         + (\mu/q)\,\mathbf b\times\nabla B}{B^*_\parallel}, \qquad
+       \dot v_\parallel = -\frac{\mathbf B^*}{B^*_\parallel}\cdot
+         \frac{\mu\nabla B - q\mathbf E}{m}, \qquad
+       \mathbf B^* = \mathbf B + \frac{m v_\parallel}{q}\nabla\times\mathbf b,
+
+    with :math:`B^*_\parallel = \mathbf b\cdot\mathbf B^*`. The energy
+    ``m v_par^2 / 2 + mu B + q phi`` is constant along these rates in static fields, and
+    ``B*_par dX dv_par`` is the conserved phase-space volume.
+
+    Parameters
+    ----------
+    e_field, b_field, grad_b : array
+        E, B (no zeros) and the gradient of ``|B|`` at the markers, ``(3, N)``.
+    curl_unit_b : array
+        The curl of ``b = B / |B|`` at the markers, ``(3, N)``.
+    v_par, mu : array
+        The parallel velocities and the magnetic moments ``m v_perp^2 / (2 B)``, ``(N,)``.
+    charge, mass : float
+        The charge and mass of the species.
+
+    Returns
+    -------
+    drift : array
+        ``dX/dt``, ``(3, N)``.
+    accel : array
+        ``dv_par/dt``, ``(N,)``.
+    ratio : array
+        ``B*_par / |B|``, ``(N,)``: near 1 where the guiding-centre equations hold. The rates
+        are divided by it, so they are not finite where it is 0.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> e = np.array([[1.0], [0.0], [0.0]])
+    >>> b = np.array([[0.0], [0.0], [2.0]])
+    >>> zero = np.zeros((3, 1))
+    >>> drift, accel, ratio = guiding_centre_star_rates(
+    ...     e, b, zero, zero, np.ones(1), np.zeros(1), 1.0, 1.0)
+    >>> drift.ravel(), ratio  # E x B / B^2 and the parallel velocity
+    (array([ 0. , -0.5,  1. ]), array([1.]))
+    """
+    module = xp.get_array_module(b_field)
+    magnitude = module.sqrt(module.sum(b_field * b_field, axis=0))
+    unit = b_field / magnitude
+    star = unit + (mass / charge) * v_par / magnitude * curl_unit_b
+    ratio = module.sum(unit * star, axis=0)
+    force = (mu / charge) * grad_b - e_field  # over the charge
+    drift = (v_par * star + _cross(unit, force, module) / magnitude) / ratio
+    accel = -(charge / mass) * module.sum(star * force, axis=0) / ratio
+    return drift, accel, ratio
 
 
 def guiding_centre_velocity(

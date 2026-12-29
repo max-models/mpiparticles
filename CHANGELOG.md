@@ -6,6 +6,12 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- `mapped_guiding_centre_push` and `mapped_guiding_centre_step`: guiding centres in the logical
+  coordinates of a map, with `B* = B + (m v_par / q) curl b` in the equations. The caller gives E, B,
+  grad B, curl b and the inverse Jacobian at the markers. In a circular tokamak the energy of trapped
+  and passing orbits stays bounded over 100 bounces and its error falls with the step; in a uniform
+  field the step equals `guiding_centre_step`. The kernel `gc_mapped_rates` has C++, CUDA and NumPy
+  versions, the first two from one header, `guiding_centre_star.cuh`. New tutorial "Orbits in a tokamak".
 - `loading.invert_linear_profile`: positions of a density given as a table, linear between its
   points (`np.interp` on the cumulative density at the points gives a staircase).
 - `migrate(..., leavers=rows)` and `migrate_all`: the leavers can be given as rows in increasing order

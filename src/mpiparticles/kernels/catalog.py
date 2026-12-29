@@ -1,7 +1,7 @@
 """mpiparticles' kernels by name.
 
 ``KERNELS[name]`` is the kernel of ``mpiparticles/kernels/<name>/``: CUDA for CuPy
-arrays, Pyccel (or NumPy) on the host.
+arrays, Pyccel or C++ (or NumPy) on the host.
 
 Marker arrays are component-major: positions ``(ndim, N)``, velocities and fields at
 the markers ``(3, N)``.
@@ -23,6 +23,7 @@ KERNEL_NAMES = (
     "push_relativistic_boris",
     "guiding_centre_rates",
     "guiding_centre_velocity",
+    "gc_mapped_rates",
     "delta_weights",
     "delta_weights_profile",
 )

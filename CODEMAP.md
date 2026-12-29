@@ -42,12 +42,15 @@ src/mpiparticles/
     boris.cuh          CUDA device functions for the Boris blocks
     guiding_centre.py, guiding_centre_pyccel.py, guiding_centre.cuh
                        the same three for the guiding-centre blocks
+    guiding_centre_star.cuh   the block with B*_par, one source for CUDA and C++
+                       (its NumPy version is in guiding_centre.py)
     _generate_guiding_centre_pyccel.py   writes guiding_centre_pyccel.py
     <name>/            one folder per kernel: __init__.py, <name>_pyccel.py,
                        <name>_numpy.py, <name>_cuda.cu
                        (boris_velocity, push_boris, relativistic_boris_velocity,
                         push_relativistic_boris, guiding_centre_rates,
                         guiding_centre_velocity, delta_weights and delta_weights_profile;
+                        gc_mapped_rates (C++, CUDA, NumPy);
                         counting_sort, compact_rows, gather_row and sort_rows
                         (C++, Pyccel, NumPy) are host kernels)
   tests/               pytest suite, plus _mpi_job.py run under mpiexec
@@ -76,6 +79,7 @@ docs/                  Astro/Starlight site: guides (md), hero.py, live demo, to
 | `boris_push`, `boris_velocity` | `push.py` | One Boris step of a store / of a plain `(3, N)` velocity array; scalar or per-marker `dt` and `q/m`; `relativistic=True` pushes proper velocities. | |
 | `lorentz_factor`, `proper_velocity`, `coordinate_velocity`, `kinetic_energy`, `SPEED_OF_LIGHT` | `relativity.py` | Conversions for the relativistic push. | |
 | `guiding_centre_step`, `guiding_centre_push`, `magnetic_moment` | `guiding_centre.py` | Drift-kinetic kick-drift step; fields given as a callable `fields(points) -> (E, B, grad_B, kappa)`. | |
+| `mapped_guiding_centre_step`, `mapped_guiding_centre_push` | `guiding_centre.py` | The same step in the logical coordinates of a map, with `B*_par`; `fields(points) -> (E, B, grad_B, curl_b, inverse_jacobian)`. Raises where `B*_par < MIN_PARALLEL_FIELD * B`. | `iterations` |
 | `delta_weights`, `loading_log_f`, `maxwellian_log_f`, `CosineProfile` | `delta_f.py` | Weights of `f - f0` for a Maxwellian `f0`: `w (1 - f0(x, v)/f_p)`, with `ln f_p` from the load in the store's extra column `log_f`; `f0` is homogeneous or has the cosine profiles of density and temperature of a `CosineProfile`. | `CosineProfile.of_loading`, `factors` |
 | `ImportanceSampling`, `PositionBias` | `sampling.py` | Draw from a sampling distribution `s` and weight by `f / s` (temperature ratio, drift, position bias). | `sample_maxwellian`, `sample_flux_speeds`, `sample_transverse`, `sample_positions`, `mean_bias` |
 | `maxwellian_velocities`, `flux_speeds`, `quiet_start`, `radical_inverse`, `as_generator` | `sampling.py` | Basic draws on a NumPy or CuPy generator; `as_generator` gives cunumpy's `random_streams` generators. | |
@@ -169,7 +173,9 @@ CuPy. Moments, densities and `gather_columns` return NumPy arrays on the host.
   the Python wrapper is `push.py`.
 - Change the guiding-centre equations → `kernels/guiding_centre.py`,
   `kernels/guiding_centre.cuh`, and regenerate `kernels/guiding_centre_pyccel.py` with
-  `kernels/_generate_guiding_centre_pyccel.py`; the scheme is `guiding_centre.py`.
+  `kernels/_generate_guiding_centre_pyccel.py`; the scheme is `guiding_centre.py`. Those with
+  `B*_par` → `guiding_centre_star_rates` in `kernels/guiding_centre.py` and
+  `kernels/guiding_centre_star.cuh`.
 - Add a kernel → a new `kernels/<name>/` folder with the same files, and its name in
   `KERNEL_NAMES` in `kernels/catalog.py`; tests in `tests/test_kernels.py`.
 - Relativistic conversions → `relativity.py`.
@@ -187,7 +193,7 @@ CuPy. Moments, densities and `gather_columns` return NumPy arrays on the host.
 
 - Tests are in `src/mpiparticles/tests/`, one module per source module: `test_store.py`,
   `test_ids.py`, `test_decomposition.py`, `test_moments.py`, `test_push.py`,
-  `test_relativistic.py`, `test_guiding_centre.py`, `test_sampling.py`,
+  `test_relativistic.py`, `test_guiding_centre.py`, `test_mapped_guiding_centre.py`, `test_sampling.py`,
   `test_quiet_start.py`, `test_injection.py`, `test_kernels.py`, `test_profiling.py`,
   `test_serial.py` (no MPI call on one rank). `conftest.py` has `FakeComm` and
   `filled_store`.
@@ -197,7 +203,7 @@ CuPy. Moments, densities and `gather_columns` return NumPy arrays on the host.
   emulator) against the CPU ones.
 - Coverage omits the Pyccel kernel files and the tests (`pyproject.toml`).
 - Tutorials (`tutorials/*.ipynb`): `moving_markers`, `delta_f_markers`, `moments_and_binning`,
-  `pushing_markers` (Boris and guiding centre), `relativistic_markers`, `loading_markers`;
+  `pushing_markers` (Boris and guiding centre), `tokamak_orbits`, `relativistic_markers`, `loading_markers`;
   `index.ipynb` lists them. `make docs-notebooks` executes and converts them.
 - `examples/owner_map.py` is rendered by `docs/tools/examples.py` into "Full examples".
 - `docs/src/content/docs/guides/` has the hand-written guides (store, ids, migration,
