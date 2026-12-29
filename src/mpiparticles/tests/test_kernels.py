@@ -5,7 +5,10 @@ compiler), and :func:`boris_velocity` and :func:`boris_push` run end to end on C
 arrays in a child process on cunumpy's fake CuPy.
 """
 
+import ctypes
+import subprocess
 import textwrap
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -15,6 +18,7 @@ from cunumpy.kernel_testing import (
     run_in_fake_cupy_subprocess,
 )
 
+import mpiparticles
 from mpiparticles.kernels.catalog import (
     KERNEL_NAMES,
     KERNELS,
@@ -223,6 +227,63 @@ extern "C" __global__ void run(Array2D<double> v, Array2D<double> k, Array2D<dou
     np.testing.assert_allclose(out, _pyccel_boris(v, k, t), rtol=1e-14, atol=1e-14)
 
 
+BORIS_CPP = """
+#include <cstdint>
+#include "mpiparticles/kernels/boris.hpp"
+
+template <typename Real>
+static void run(Real* v, const Real* k, const Real* t, int64_t n, Real inv_c2) {
+    for (int64_t i = 0; i < n; ++i) {
+        Real &x = v[i], &y = v[n + i], &z = v[2 * n + i];
+        const Real *a = k + i, *b = t + i;
+        if (inv_c2 > 0)
+            mpiparticles_relativistic_boris(x, y, z, a[0], a[n], a[2 * n], b[0], b[n], b[2 * n],
+                                            inv_c2);
+        else
+            mpiparticles_boris(x, y, z, a[0], a[n], a[2 * n], b[0], b[n], b[2 * n]);
+    }
+}
+extern "C" void run_float64(double* v, double* k, double* t, int64_t n, double inv_c2) {
+    run(v, k, t, n, inv_c2);
+}
+extern "C" void run_float32(float* v, float* k, float* t, int64_t n, double inv_c2) {
+    run(v, k, t, n, (float)inv_c2);
+}
+"""
+
+
+# The relativistic Boris kernels and blocks, in units where c ~ |u| so that gamma matters.
+C = 1.3
+
+
+@EMULATOR
+@pytest.mark.parametrize("relativistic", [False, True])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_boris_hpp_is_the_numpy_block(tmp_path, dtype, relativistic):
+    """The header compiled as another package's C++ kernel would."""
+    from mpiparticles.kernels.boris import boris_update, relativistic_boris_update
+
+    source, built = tmp_path / "boris.cpp", tmp_path / "boris.so"
+    source.write_text(BORIS_CPP)
+    include = Path(mpiparticles.__file__).parents[1]
+    command = [str(emulation_compiler()), "-std=c++17", "-O2", "-shared", "-fPIC"]
+    subprocess.run([*command, f"-I{include}", source, "-o", built], check=True)
+    rng = np.random.default_rng(8)
+    v, k, t = (rng.normal(size=(3, N)).astype(dtype) for _ in range(3))
+    inv_c2 = 1.0 / C**2 if relativistic else 0.0
+    expected = (
+        relativistic_boris_update(v, k, t, inv_c2)
+        if relativistic
+        else boris_update(v, k, t)
+    )
+    getattr(ctypes.CDLL(str(built)), f"run_{np.dtype(dtype).name}")(
+        *(a.ctypes.data_as(ctypes.c_void_p) for a in (v, k, t)),
+        ctypes.c_int64(N),
+        ctypes.c_double(inv_c2),
+    )
+    np.testing.assert_allclose(v, expected, rtol=0, atol=50 * np.finfo(dtype).eps)
+
+
 def test_the_numpy_boris_update_is_the_pyccel_block():
     from mpiparticles.kernels.boris import boris_update
 
@@ -231,10 +292,6 @@ def test_the_numpy_boris_update_is_the_pyccel_block():
     np.testing.assert_allclose(
         boris_update(v, k, t), _pyccel_boris(v, k, t), rtol=1e-14, atol=1e-14
     )
-
-
-# The relativistic Boris kernels and blocks, in units where c ~ |u| so that gamma matters.
-C = 1.3
 
 
 def _relativistic_velocity_case(rng):
