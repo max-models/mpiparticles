@@ -44,6 +44,7 @@ Examples
 from __future__ import annotations
 
 import copy
+import functools
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -82,6 +83,57 @@ def _device_bounds(source: Any) -> tuple[Array, Array]:
         cached = (key, arrays)
         source._bounds_cache = cached
     return cached[1]
+
+
+def _fake_cupy() -> bool:
+    """Tell whether the arrays are those of the fake CuPy (no CUDA kernels)."""
+    from cunumpy.kernel_testing import fake_cupy_active
+
+    return fake_cupy_active()
+
+
+@functools.cache
+def _profiled_kernel() -> Any:
+    """Return the kernel of `_profiled_positions`, compiled once.
+
+    One launch for every operation of the array version costs more than the few hundred
+    markers of a step.
+    """
+    import cupy as cp  # pyright: ignore[reportMissingImports]
+
+    return cp.ElementwiseKernel(
+        "raw T draws, raw T cdf, raw T table, raw T lower, raw T upper, int64 axis",
+        "T position",
+        """
+        const ptrdiff_t num = draws.shape()[1], component = i / num;
+        const T u = draws[i];
+        if (component != axis) {
+            position = lower[component] + (upper[component] - lower[component]) * u;
+        } else {
+            // the last interval that starts at or below u, as numpy.interp
+            ptrdiff_t first = 0, end = cdf.size() - 1;
+            while (end - first > 1) {
+                const ptrdiff_t middle = (first + end) / 2;
+                if (cdf[middle] <= u) first = middle; else end = middle;
+            }
+            position = u >= cdf[end]
+                ? table[end]
+                : table[first] + (table[end] - table[first])
+                    / (cdf[end] - cdf[first]) * (u - cdf[first]);
+        }
+        """,
+        "profiled_positions",
+    )
+
+
+def _profiled_positions(
+    draws: Array, cdf: Array, table: Array, lower: Array, upper: Array, axis: int
+) -> Array:
+    """Return ``lower + (upper - lower) draws`` with ``interp(draws, cdf, table)`` along ``axis``, on a GPU."""
+    kernel = _profiled_kernel()
+    return kernel(
+        draws, cdf, table, lower, upper, axis, size=draws.size
+    ).reshape(draws.shape)  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -1332,6 +1384,9 @@ class ProfiledVolumeSource(UniformVolumeSource):
         ndim = self._bounding_box.ndim
         lower, upper = _device_bounds(self)
         draws = self._position_rng.random(size=(ndim, num))
+        if xp.is_gpu(draws) and not _fake_cupy():
+            tables = (self._table_cdf, self._table_x, lower, upper)
+            return _profiled_positions(draws, *tables, self._axis)
         positions = lower + (upper - lower) * draws
         positions[self._axis] = xp.interp(
             draws[self._axis], self._table_cdf, self._table_x
