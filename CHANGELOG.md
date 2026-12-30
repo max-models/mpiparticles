@@ -6,6 +6,8 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- `sample_species(..., radial_axis=0)`: markers of a domain with cylindrical coordinates. They are rings of equal weight,
+  uniform in `r^2`, also with a quiet start.
 - `kernels/boris.hpp`: the classical and the relativistic Boris step of `boris.cuh` for the C++ kernels of other packages.
 - `mapped_guiding_centre_push` and `mapped_guiding_centre_step`: guiding centres in the logical
   coordinates of a map, with `B* = B + (m v_par / q) curl b` in the equations. The caller gives E, B,

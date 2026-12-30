@@ -234,6 +234,7 @@ def sample_species(
     share: tuple[int, int] | None = None,
     periodic: Sequence[bool] | None = None,
     log_f: bool = False,
+    radial_axis: int | None = None,
 ) -> MarkerLoad:
     """Sample the markers of ``species`` at the start of a run.
 
@@ -272,6 +273,11 @@ def sample_species(
     log_f : bool, optional
         Also return ``ln f`` of the loaded distribution at each marker
         (`mpiparticles.delta_f.loading_log_f`), with the mean density of the load.
+    radial_axis : int, optional
+        The axis that is the radius, for a domain with cylindrical coordinates; the other
+        axis, if any, is the length. The markers are rings: they all have the same weight,
+        their number goes with the volume of the full turn, and their density in space is
+        that of the loading. A density perturbation along the radius is refused.
 
     Returns
     -------
@@ -285,10 +291,9 @@ def sample_species(
         raise ValueError("give a decomposition or a share, not both")
     if not isinstance(domain, Domain):
         raise TypeError(f"domain is a plasma_params.Domain, got {domain!r}")
-    if domain.coordinates != "cartesian":
-        raise NotImplementedError(
-            f"sampling in {domain.coordinates} coordinates is not available yet"
-        )
+    if domain.coordinates == "cartesian" and radial_axis is not None:
+        raise ValueError("a domain with cartesian coordinates has no radial_axis")
+    domain_volume = domain.volume(radial_axis=radial_axis)  # checks the radial axis
     if region is None:
         region = LoadingRegion()
     if not isinstance(region, LoadingRegion):
@@ -298,8 +303,15 @@ def sample_species(
     lower, upper = region.bounds(ndim, domain.lower_bound, domain.upper_bound)
     lower_array = np.asarray(lower, dtype=float)
     upper_array = np.asarray(upper, dtype=float)
-    length = upper_array - lower_array
-    volume = _box_volume(lower, upper)
+    # the box the points are drawn in: of r^2 instead of r, in which rings are uniform
+    drawn_lower, drawn_upper = lower_array.copy(), upper_array.copy()
+    turn = 1.0
+    if radial_axis is not None:
+        drawn_lower[radial_axis] **= 2
+        drawn_upper[radial_axis] **= 2
+        turn = math.pi
+    length = drawn_upper - drawn_lower
+    volume = turn * _box_volume(drawn_lower, drawn_upper)
     if volume <= 0.0:
         raise ValueError("the loading region has zero volume")
     if count is None:
@@ -312,12 +324,7 @@ def sample_species(
                     "UniformGrid to derive it from particles_per_cell)"
                 )
             cells = math.prod(domain.num_cells(periodic))
-            count = round(
-                species.particles_per_cell
-                * cells
-                * volume
-                / _box_volume(domain.lower_bound, domain.upper_bound)
-            )
+            count = round(species.particles_per_cell * cells * volume / domain_volume)
         else:
             raise ValueError(
                 f"species {species.name!r}: give count, or a weight with number_density, "
@@ -330,6 +337,11 @@ def sample_species(
         raise ValueError(f"count must be >= 0, got {count}")
     loading = species.loading if species.loading is not None else InitialLoading()
     loading.check(species.name, ndim, nvel)
+    if any(p.axis == radial_axis for p in loading.perturbations):
+        raise NotImplementedError(
+            f"species {species.name!r}: a density perturbation along the radius is not "
+            "available"
+        )
     shared = decomposition is not None or share is not None
     if share is not None:
         rank, size = share
@@ -348,11 +360,11 @@ def sample_species(
         )
     if loading.quiet:
         positions, normals = quiet_start(
-            count, lower, upper, nvel, loading.velocity_bases
+            count, drawn_lower, drawn_upper, nvel, loading.velocity_bases
         )
     else:
         positions = (
-            lower_array[:, None] + generator.random((ndim, count)) * length[:, None]
+            drawn_lower[:, None] + generator.random((ndim, count)) * length[:, None]
         )
         normals = generator.standard_normal((nvel, count))
     for axis in range(ndim):
@@ -372,9 +384,11 @@ def sample_species(
             * generator.standard_normal(positions.shape)
         )
         nonzero = length > 0.0
-        positions[nonzero] = lower_array[nonzero, None] + np.mod(
-            positions[nonzero] - lower_array[nonzero, None], length[nonzero, None]
+        positions[nonzero] = drawn_lower[nonzero, None] + np.mod(
+            positions[nonzero] - drawn_lower[nonzero, None], length[nonzero, None]
         )
+    if radial_axis is not None:
+        positions[radial_axis] = np.sqrt(positions[radial_axis])
     ids = np.arange(count, dtype=np.int64)
     if decomposition is not None:
         owned = np.asarray(decomposition.owned_mask(positions), dtype=bool)
