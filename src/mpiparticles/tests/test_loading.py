@@ -39,6 +39,55 @@ def _species(**kwargs) -> Species:
 BOX = Domain(ndim=2, lower_bound=[0.0, 0.0], upper_bound=[2.0, 1.0])
 
 
+#: the length and the radius of a hollow cylinder
+PIPE = Domain(
+    ndim=2, lower_bound=[0.0, 0.5], upper_bound=[2.0, 1.5], coordinates="cylindrical"
+)
+
+
+@pytest.mark.parametrize("quiet", [False, True])
+@pytest.mark.parametrize("jitter", [0.0, 0.01])
+def test_rings_have_the_density_at_every_radius(quiet, jitter):
+    weight = 1.0e12
+    wave = DensityPerturbation(0.2, axis=0)
+    species = _species(
+        weight=weight,
+        loading=InitialLoading(quiet=quiet, jitter=jitter, perturbations=[wave]),
+    )
+    region = LoadingRegion([0.0, 0.7], [2.0, 1.5])
+    load = sample_species(species, PIPE, region=region, radial_axis=1)
+    volume = np.pi * (1.5**2 - 0.7**2) * 2.0
+    n = load.weights.size
+    assert n == round(1e16 * volume / weight)
+    np.testing.assert_array_equal(load.weights, weight)
+    z, r = load.positions
+    assert z.min() >= 0 and z.max() <= 2 and r.min() >= 0.7 and r.max() <= 1.5
+    edges = np.linspace(0.7, 1.5, 9)
+    rings = np.histogram(r, bins=edges)[0] * weight
+    density = rings / (np.pi * np.diff(edges**2) * 2.0)
+    noise = 5 / np.sqrt(n / 8)
+    np.testing.assert_allclose(density, 1e16, rtol=0.01 if quiet else noise)
+    # the wave along the length is that of the loading, at every radius
+    for half in (r < 1.1, r >= 1.1):
+        amplitude = 2 * np.cos(np.pi * z[half]).mean()
+        assert amplitude == pytest.approx(0.2, abs=5 * np.sqrt(2 / half.sum()))
+
+
+def test_rings_around_the_axis_and_from_the_density():
+    disc = Domain(ndim=1, upper_bound=2.0, coordinates="cylindrical")
+    load = sample_species(_species(), disc, count=20_000, radial_axis=0)
+    np.testing.assert_allclose(load.weights.sum(), 1e16 * np.pi * 4, rtol=1e-12)
+    inner = (load.positions[0] < 0.2).mean()
+    assert inner == pytest.approx(0.01, abs=5 * np.sqrt(0.01 / 20_000))
+    grid = UniformGrid(
+        ndim=2, upper_bound=[1.0, 2.0], num_gridpoints=[9, 5], coordinates="cylindrical"
+    )
+    species = _species(particles_per_cell=10)
+    load = sample_species(species, grid, radial_axis=0, periodic=[False, False])
+    assert load.weights.size == 8 * 4 * 10
+    np.testing.assert_allclose(load.weights.sum(), 1e16 * np.pi * 2, rtol=1e-12)
+
+
 def test_invert_profile_is_the_inverse_of_the_cumulative_profile():
     perturbations = (
         DensityPerturbation(0.3, mode=1, phase=0.4),
@@ -346,12 +395,13 @@ def test_edges_of_the_sampler():
         sample_species(
             species, BOX, count=10, rng=RandomParams(seed=None), decomposition=deco
         )
-    with pytest.raises(NotImplementedError, match="cylindrical"):
-        sample_species(
-            species,
-            Domain(ndim=2, upper_bound=1.0, coordinates="cylindrical"),
-            count=10,
-        )
+    with pytest.raises(ValueError, match="needs radial_axis"):
+        sample_species(species, PIPE, count=10)
+    with pytest.raises(ValueError, match="has no radial_axis"):
+        sample_species(species, BOX, count=10, radial_axis=0)
+    with pytest.raises(NotImplementedError, match="along the radius"):
+        wave = InitialLoading(perturbations=[DensityPerturbation(0.1, axis=1)])
+        sample_species(_species(loading=wave), PIPE, count=10, radial_axis=1)
     line = Domain(ndim=1, lower_bound=0.0, upper_bound=1.0)
     point = LoadingRegion(lower_bound=0.0, upper_bound=0.0)
     with pytest.raises(ValueError, match="zero volume"):
