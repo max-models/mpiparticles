@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import copy
+import os
+import subprocess
+import sys
 
 import cunumpy as xp
 import numpy as np
@@ -37,6 +40,7 @@ from mpiparticles.injection import (
     planar_flux_injector,
 )
 from mpiparticles.sampling import ImportanceSampling, PositionBias
+from mpiparticles.tests.test_device_exchange import has_gpu
 
 ELECTRON_MASS = constants.m_e
 PROTON_MASS = constants.m_p
@@ -579,6 +583,53 @@ def _cosine_source(**kwargs) -> ProfiledVolumeSource:
     return ProfiledVolumeSource(
         box, rate=kwargs.pop("rate", 4.0e5), points=points, values=values, **kwargs
     )
+
+
+GPU_DRAWS = """
+import cunumpy as xp
+import numpy as np
+from mpiarray.boundingbox import BoundingBox
+
+from mpiparticles.injection import ProfiledVolumeSource
+
+xp.set_backend("cupy")
+box = BoundingBox(lower_bound=(0.2, -1.0, 3.0), upper_bound=(0.6, 1.0, 4.0))
+for axis, points, values in (
+    (0, [0.2, 0.4, 0.6], [0.0, 1.0, 0.0]),
+    (2, [3.2, 3.4, 3.5, 3.7, 3.8, 4.0], [1.0, 1.0, 0.0, 0.0, 2.0, 0.0]),  # with a gap
+):
+    source, same = (
+        ProfiledVolumeSource(box, 1.0, points, values, axis=axis, rng=7) for _ in "ab"
+    )
+    num = 5000
+    draws = xp.to_numpy(same._position_rng.random(size=(3, num)))
+    drawn = source._draw_positions(num)
+    assert xp.is_gpu(drawn) and drawn.shape == (3, num)
+    lower = np.array(box.lower_bound)[:, None]
+    expected = lower + (np.array(box.upper_bound)[:, None] - lower) * draws
+    expected[axis] = np.interp(
+        draws[axis], xp.to_numpy(source._table_cdf), xp.to_numpy(source._table_x)
+    )
+    np.testing.assert_allclose(xp.to_numpy(drawn), expected, rtol=1e-14, atol=1e-14)
+    assert source._draw_positions(1).shape == (3, 1)
+print("DRAWS_OK")
+"""
+
+
+def test_the_positions_drawn_on_a_gpu_are_those_of_the_array_operations() -> None:
+    if not has_gpu():
+        pytest.skip("needs CuPy and a GPU")
+    env = {k: v for k, v in os.environ.items() if k != "CUNUMPY_FAKE_CUPY"}
+    result = subprocess.run(
+        [sys.executable, "-c", GPU_DRAWS],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "DRAWS_OK" in result.stdout
 
 
 def test_a_profile_along_x_weights_the_rings_by_radius() -> None:
