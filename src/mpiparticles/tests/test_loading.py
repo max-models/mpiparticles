@@ -471,3 +471,24 @@ def test_a_strong_perturbation_stays_inside_the_region(amplitude: float):
     load = sample_species(quiet, BOX, count=500, nvel=3, rng=RandomParams(seed=2))
     assert np.all(load.positions >= np.array([[0.0], [0.0]]))
     assert np.all(load.positions < np.array([[2.0], [1.0]]))
+
+
+def test_the_region_of_the_loading_is_a_layer_of_the_given_density():
+    layer = LoadingRegion([0.5, 0.0], [0.75, 1.0])
+    wave = DensityPerturbation(0.1, axis=1)
+    species = _species(
+        weight=1e12,
+        loading=InitialLoading(quiet=True, region=layer, perturbations=[wave]),
+    )
+    load = sample_species(species, BOX)
+    assert load.weights.sum() == pytest.approx(1e16 * 0.25)
+    x, y = load.positions
+    assert 0.5 <= x.min() < 0.51 and 0.74 < x.max() <= 0.75
+    assert 2 * np.cos(2 * np.pi * y).mean() == pytest.approx(0.1, abs=0.01)
+    given = _species(
+        weight=1e12, loading=InitialLoading(quiet=True, perturbations=[wave])
+    )
+    same = sample_species(given, BOX, region=layer)
+    np.testing.assert_array_equal(load.positions, same.positions)
+    with pytest.raises(ValueError, match="its loading has a region"):
+        sample_species(species, BOX, region=layer)

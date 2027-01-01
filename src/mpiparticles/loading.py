@@ -255,7 +255,8 @@ def sample_species(
     nvel : int, optional
         Velocity components (1 to 3).
     region : LoadingRegion, optional
-        Where the markers are placed (default: the whole domain).
+        Where the markers are placed (default: the ``region`` of the species' loading, or
+        else the whole domain). An error if the loading has one too.
     rng : RandomParams, int, numpy.random.Generator or None, optional
         The random stream; a `RandomParams` gives reproducible markers from its seed, an
         int a seeded stream, a generator is used as it is, and None is ``RandomParams()``
@@ -294,10 +295,15 @@ def sample_species(
     if domain.coordinates == "cartesian" and radial_axis is not None:
         raise ValueError("a domain with cartesian coordinates has no radial_axis")
     domain_volume = domain.volume(radial_axis=radial_axis)  # checks the radial axis
+    loading = species.loading if species.loading is not None else InitialLoading()
     if region is None:
-        region = LoadingRegion()
-    if not isinstance(region, LoadingRegion):
+        region = loading.region or LoadingRegion()
+    elif not isinstance(region, LoadingRegion):
         raise TypeError(f"region is a LoadingRegion, got {region!r}")
+    elif loading.region is not None:
+        raise ValueError(
+            f"species {species.name!r}: its loading has a region; give no other one"
+        )
     domain.check_region(region)
     ndim = domain.ndim
     lower, upper = region.bounds(ndim, domain.lower_bound, domain.upper_bound)
@@ -335,7 +341,6 @@ def sample_species(
     count = int(count)
     if count < 0:
         raise ValueError(f"count must be >= 0, got {count}")
-    loading = species.loading if species.loading is not None else InitialLoading()
     loading.check(species.name, ndim, nvel)
     if any(p.axis == radial_axis for p in loading.perturbations):
         raise NotImplementedError(
