@@ -3475,7 +3475,7 @@ wheels = [
 [[package]]
 name = "plasma-params"
 version = "0.2.0"
-source = { git = "https://github.com/max-models/plasma-params?branch=devel#40c79a1d65fe3387500cddf0f8b8607ba450af4b" }
+source = { git = "https://github.com/max-models/plasma-params?branch=devel#b6694dc4a73c23be0f53722188324d32c3aafadc" }
 dependencies = [
     { name = "astropy", version = "6.1.7", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "astropy", version = "8.0.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
